@@ -240,9 +240,14 @@
               <span>⚖️</span>
               <span id="scaleStatusText">已按基准等比换算全菜用量</span>
             </div>
-            <button id="resetScaleBtn" type="button" class="px-3 py-1 rounded-xl bg-white hover:bg-terracotta text-terracotta-dark hover:text-white border border-terracotta/30 text-xs font-medium transition shadow-sm active:scale-95">
-              恢复原谱用量
-            </button>
+            <div class="flex items-center gap-2">
+              <button id="saveScaledAsOriginalBtn" type="button" class="px-3 py-1 rounded-xl bg-terracotta hover:bg-terracotta-dark text-white text-xs font-medium transition shadow-sm active:scale-95">
+                💾 保存为新原谱
+              </button>
+              <button id="resetScaleBtn" type="button" class="px-3 py-1 rounded-xl bg-white hover:bg-terracotta text-terracotta-dark hover:text-white border border-terracotta/30 text-xs font-medium transition shadow-sm active:scale-95">
+                恢复原谱用量
+              </button>
+            </div>
           </div>
 
           <!-- 并排双卡片：【所需食材】与【所需调味】 -->
@@ -445,176 +450,187 @@
     提示信息
   </div>
 
-  <!-- ==================== 核心脚本与 Firebase 持久化 ==================== -->
-  <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, collection, doc, setDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
+  <!-- ==================== 核心脚本与本地离线存储 ==================== -->
+  <script>
     // ==================== 常量与词典配置 ====================
+    const STORAGE_KEY = 'my_recipes_journal_offline_v1';
     const CATEGORIES = ['全部', '家常快手', '硬菜肉食', '甜品烘焙', '汤羹主食'];
 
-    const CATEGORY_GRADIENTS = {
-      '硬菜肉食': 'from-[#FCECE3] to-[#F7DFCF]',
-      '家常快手': 'from-[#EEF5EE] to-[#DFECE0]',
-      '甜品烘焙': 'from-[#FFF4E0] to-[#FCE6C4]',
-      '汤羹主食': 'from-[#F3EFEA] to-[#E8E0D5]'
+    // 卡片顶部柔和渐变封面色板
+    const CARD_GRADIENTS = {
+      '家常快手': 'from-[#FFF3E4] via-[#FCEBD6] to-[#F9E3C8]',
+      '硬菜肉食': 'from-[#FDEEE7] via-[#F9DFD3] to-[#F5D4C5]',
+      '甜品烘焙': 'from-[#FFF5F2] via-[#FCE8E3] to-[#F9DFD9]',
+      '汤羹主食': 'from-[#EFF6EF] via-[#E4EFE4] to-[#DAE8DA]'
     };
 
-    const NON_NUMERIC_UNITS = ['适量', '少许', '若干', '一点'];
-
-    const WEIGHT_UNIT_OPTIONS = [
-      { label: 'g', factor: 1 },
-      { label: 'kg', factor: 1000 },
-      { label: '斤', factor: 500 },
-      { label: '两', factor: 50 }
-    ];
-
-    const VOLUME_UNIT_OPTIONS = [
-      { label: 'ml', factor: 1 },
-      { label: 'L', factor: 1000 }
-    ];
-
-    const KNOWN_UNITS = [
-      'ml', 'ML', '毫升', 'kg', 'KG', '千克', '公斤', '大勺', '小勺', '汤匙', '茶匙', '茶勺',
-      'L', '升', 'g', 'G', '克', '斤', '两', '勺', '匙', '个', '只', '颗', '瓣', '片', '根', '段', '块', '碗', '杯', '滴', '撮', '把', '盒', '袋', '瓶'
-    ];
-
+    // 内置常见调味料词典（用于智能提取时自动区分食材与调味）
     const SEASONING_KEYWORDS = [
-      '盐', '糖', '白糖', '冰糖', '红糖', '细砂糖', '糖粉', '生抽', '老抽', '酱油', '蚝油', '料酒', '米酒', '黄酒',
-      '醋', '陈醋', '白醋', '米醋', '香醋', '食用油', '植物油', '花生油', '橄榄油', '香油', '麻油', '猪油', '黄油',
-      '葱', '葱花', '小葱', '大葱', '姜', '生姜', '姜片', '姜丝', '蒜', '大蒜', '蒜末', '蒜瓣',
-      '胡椒', '黑胡椒', '白胡椒', '花椒', '八角', '桂皮', '香叶', '干辣椒', '辣椒粉', '豆瓣酱', '番茄酱', '沙拉酱',
-      '淀粉', '生粉', '玉米淀粉', '鸡精', '味精', '五香粉', '十三香', '孜然', '芝麻', '蜂蜜', '清水', '开水', '温水', '水'
+      '盐', '食盐', '生抽', '老抽', '酱油', '蚝油', '料酒', '黄酒', '米酒',
+      '醋', '陈醋', '香醋', '米醋', '白醋', '白糖', '冰糖', '红糖', '细砂糖', '糖',
+      '食用油', '植物油', '花生油', '菜籽油', '橄榄油', '香油', '麻油', '猪油', '油',
+      '鸡精', '味精', '胡椒粉', '黑胡椒', '白胡椒', '花椒', '八角', '桂皮', '香叶',
+      '干辣椒', '豆瓣酱', '郫县豆瓣酱', '甜面酱', '黄豆酱', '番茄酱', '辣椒粉', '孜然粉',
+      '五香粉', '十三香', '淀粉', '玉米淀粉', '生粉', '葱花', '姜片', '蒜末', '蒜瓣',
+      '葱段', '小葱', '生姜', '大蒜', '香菜', '芝麻', '白芝麻', '蜂蜜', '黄油'
     ];
 
-    // ==================== 内置 3 道经典示例菜谱 ====================
+    // 非数值单位（不参与比例换算，原样展示）
+    const NON_NUMERIC_UNITS = ['适量', '少许', '若干', '按需', '一点'];
+
+    // 单位换算体系
+    const UNIT_FAMILIES = {
+      weight: {
+        base: 'g',
+        options: ['g', 'kg', '斤', '两'],
+        factors: { 'g': 1, '克': 1, 'kg': 1000, '千克': 1000, '公斤': 1000, '斤': 500, '两': 50 }
+      },
+      volume: {
+        base: 'ml',
+        options: ['ml', 'L'],
+        factors: { 'ml': 1, '毫升': 1, 'l': 1000, 'L': 1000, '升': 1000 }
+      }
+    };
+
+    // 常见别名归一化
+    const UNIT_ALIASES = {
+      '克': 'g',
+      '千克': 'kg',
+      '公斤': 'kg',
+      '毫升': 'ml',
+      '升': 'L',
+      'l': 'L',
+      '汤匙': '勺',
+      '大勺': '勺',
+      '茶匙': '小勺'
+    };
+
+    // 内置 3 道经典示例菜谱
     const DEFAULT_RECIPES = [
       {
-        id: 'default-braised-ribs',
+        id: 'recipe_ribs_01',
         title: '秘制红烧排骨',
         emoji: '🍖',
         category: '硬菜肉食',
         time: '45分钟',
-        description: '色泽红亮诱人，肉质软烂脱骨，咸甜适中带着淡淡焦糖香气。',
+        desc: '色泽红亮诱人，软烂脱骨，咸甜适中超级下饭。',
         favorite: true,
+        tips: '炒糖色一定要全程小火，看到冰糖融化并冒出密集琥珀色小泡时立刻下排骨翻炒，避免发苦。',
         steps: [
           {
-            text: '500g猪肋排冷水下锅，加入2勺料酒和3片姜，大火煮沸撇去浮沫，捞出用温水洗净沥干。',
+            text: '将500g猪肋排冷水下锅，加入2勺料酒和3片姜片，大火煮沸焯水3分钟捞出洗净沥干。',
             items: [
-              { name: '猪肋排', type: 'ingredient', amount: 500, unit: 'g' },
-              { name: '料酒', type: 'seasoning', amount: 2, unit: '勺' },
-              { name: '姜', type: 'seasoning', amount: 3, unit: '片' }
+              { type: 'ingredient', name: '猪肋排', amount: 500, unit: 'g' },
+              { type: 'seasoning', name: '料酒', amount: 2, unit: '勺' },
+              { type: 'seasoning', name: '姜片', amount: 3, unit: '片' }
             ]
           },
           {
-            text: '锅中倒入15ml食用油，放入20g冰糖小火慢炒至融化呈琥珀色，迅速倒入猪肋排翻炒均匀裹上糖色。',
+            text: '热锅倒入15ml食用油，放入25g冰糖小火慢慢炒至融化呈枣红色糖色。',
             items: [
-              { name: '食用油', type: 'seasoning', amount: 15, unit: 'ml' },
-              { name: '冰糖', type: 'seasoning', amount: 20, unit: 'g' }
+              { type: 'seasoning', name: '食用油', amount: 15, unit: 'ml' },
+              { type: 'seasoning', name: '冰糖', amount: 25, unit: 'g' }
             ]
           },
           {
-            text: '加入2勺生抽、1勺老抽、1勺料酒和3片姜，大火翻炒出浓郁酱香。',
+            text: '倒入焯好水的猪肋排快速翻炒均匀裹上糖色，再加入2勺生抽、1勺老抽、2个八角和2片香叶炒出香味。',
             items: [
-              { name: '生抽', type: 'seasoning', amount: 2, unit: '勺' },
-              { name: '老抽', type: 'seasoning', amount: 1, unit: '勺' },
-              { name: '料酒', type: 'seasoning', amount: 1, unit: '勺' },
-              { name: '姜', type: 'seasoning', amount: 3, unit: '片' }
+              { type: 'seasoning', name: '生抽', amount: 2, unit: '勺' },
+              { type: 'seasoning', name: '老抽', amount: 1, unit: '勺' },
+              { type: 'seasoning', name: '八角', amount: 2, unit: '个' },
+              { type: 'seasoning', name: '香叶', amount: 2, unit: '片' }
             ]
           },
           {
-            text: '倒入没过排骨的开水焖煮35分钟，最后加1勺生抽、10g冰糖和2g盐大火收汁至浓稠亮泽，撒少许葱花出锅。',
+            text: '倒入600ml热水没过排骨，盖盖小火慢炖35分钟，最后补加1勺生抽和3g盐大火收汁，撒上少许葱花即可出锅。',
             items: [
-              { name: '生抽', type: 'seasoning', amount: 1, unit: '勺' },
-              { name: '冰糖', type: 'seasoning', amount: 10, unit: 'g' },
-              { name: '盐', type: 'seasoning', amount: 2, unit: 'g' },
-              { name: '葱花', type: 'seasoning', amount: '', unit: '少许' }
+              { type: 'ingredient', name: '热水', amount: 600, unit: 'ml' },
+              { type: 'seasoning', name: '生抽', amount: 1, unit: '勺' },
+              { type: 'seasoning', name: '盐', amount: 3, unit: 'g' },
+              { type: 'seasoning', name: '葱花', amount: '', unit: '少许' }
             ]
           }
-        ],
-        tips: '炖煮时一定要加热水或开水，加冷水会让排骨肉质遇冷紧缩不易炖烂；最后收汁时补一点冰糖能让色泽更红亮。',
-        createdAt: Date.now() - 300000
+        ]
       },
       {
-        id: 'default-tomato-egg',
-        title: '番茄炒蛋',
+        id: 'recipe_tomato_egg_02',
+        title: '家常番茄炒蛋',
         emoji: '🍅',
         category: '家常快手',
-        time: '12分钟',
-        description: '酸甜多汁、鸡蛋蓬松嫩滑，国民级下饭神器，拌米饭或拌面都绝配。',
+        time: '10分钟',
+        desc: '酸甜浓郁裹满汤汁，蛋嫩滑香，国民第一下饭快手菜。',
         favorite: true,
+        tips: '番茄先去皮切小块更容易炒出浓稠沙沙的茄汁，加一点点白糖能完美中和酸味。',
         steps: [
           {
-            text: '3个鸡蛋打入碗中，加入1g盐充分打散；2个番茄去皮切滚刀块备用。',
+            text: '将3个鸡蛋打入碗中，加入1g盐顺时针充分打散；2个番茄切块备用。',
             items: [
-              { name: '鸡蛋', type: 'ingredient', amount: 3, unit: '个' },
-              { name: '盐', type: 'seasoning', amount: 1, unit: 'g' },
-              { name: '番茄', type: 'ingredient', amount: 2, unit: '个' }
+              { type: 'ingredient', name: '鸡蛋', amount: 3, unit: '个' },
+              { type: 'seasoning', name: '盐', amount: 1, unit: 'g' },
+              { type: 'ingredient', name: '番茄', amount: 2, unit: '个' }
             ]
           },
           {
-            text: '热锅倒入15ml食用油，油微热后倒入蛋液，快速划散炒至嫩黄定型盛出。',
+            text: '热锅倒入15ml食用油，油热后倒入蛋液划散炒至嫩熟凝固，盛出备用。',
             items: [
-              { name: '食用油', type: 'seasoning', amount: 15, unit: 'ml' }
+              { type: 'seasoning', name: '食用油', amount: 15, unit: 'ml' }
             ]
           },
           {
-            text: '锅中补10ml食用油，倒入番茄块中火翻炒出沙出汁。',
+            text: '锅中再补10ml食用油，下番茄块中火翻炒出汁，加入2g盐、5g白糖和1勺番茄酱调味。',
             items: [
-              { name: '食用油', type: 'seasoning', amount: 10, unit: 'ml' }
+              { type: 'seasoning', name: '食用油', amount: 10, unit: 'ml' },
+              { type: 'seasoning', name: '盐', amount: 2, unit: 'g' },
+              { type: 'seasoning', name: '白糖', amount: 5, unit: 'g' },
+              { type: 'seasoning', name: '番茄酱', amount: 1, unit: '勺' }
             ]
           },
           {
-            text: '倒回鸡蛋，加入2g盐和5g白糖翻炒均匀，撒少许葱花即可出锅。',
+            text: '倒回炒好的鸡蛋快速翻炒15秒裹满汤汁，出锅前撒上少许葱花即可。',
             items: [
-              { name: '盐', type: 'seasoning', amount: 2, unit: 'g' },
-              { name: '白糖', type: 'seasoning', amount: 5, unit: 'g' },
-              { name: '葱花', type: 'seasoning', amount: '', unit: '少许' }
+              { type: 'seasoning', name: '葱花', amount: '', unit: '少许' }
             ]
           }
-        ],
-        tips: '番茄顶部划十字用开水烫30秒即可轻松去皮，炒出来的汤汁更浓郁顺滑。',
-        createdAt: Date.now() - 200000
+        ]
       },
       {
-        id: 'default-mango-pancake',
+        id: 'recipe_mango_pancake_03',
         title: '爆浆芒果班戟',
         emoji: '🥭',
         category: '甜品烘焙',
-        time: '35分钟',
-        description: '奶香软糯的班戟皮裹着冰凉顺滑的动物奶油与大块甜芒果，一口爆浆。',
+        time: '30分钟',
+        desc: '薄韧奶香饼皮包裹冰凉顺滑奶油与香甜大块芒果肉。',
         favorite: false,
+        tips: '面糊过筛后冷藏静置20分钟，摊出来的班戟皮更细腻不易破。',
         steps: [
           {
-            text: '将2个鸡蛋与15g细砂糖搅匀，倒入220ml牛奶拌匀，筛入80g低筋面粉搅拌至无颗粒，加入15g融化黄油过筛静置20分钟。',
+            text: '碗中打入2个鸡蛋，加入20g细砂糖搅匀，倒入220ml牛奶搅拌均匀，筛入80g低筋面粉拌至无颗粒。',
             items: [
-              { name: '鸡蛋', type: 'ingredient', amount: 2, unit: '个' },
-              { name: '细砂糖', type: 'seasoning', amount: 15, unit: 'g' },
-              { name: '牛奶', type: 'ingredient', amount: 220, unit: 'ml' },
-              { name: '低筋面粉', type: 'ingredient', amount: 80, unit: 'g' },
-              { name: '黄油', type: 'seasoning', amount: 15, unit: 'g' }
+              { type: 'ingredient', name: '鸡蛋', amount: 2, unit: '个' },
+              { type: 'seasoning', name: '细砂糖', amount: 20, unit: 'g' },
+              { type: 'ingredient', name: '牛奶', amount: 220, unit: 'ml' },
+              { type: 'ingredient', name: '低筋面粉', amount: 80, unit: 'g' }
             ]
           },
           {
-            text: '平底不粘锅小火预热，舀一勺面糊晃匀，煎至表面鼓起小泡即可倒扣晾凉。',
-            items: []
-          },
-          {
-            text: '200ml淡奶油加20g细砂糖打发至硬挺有纹路；250g芒果切大块。',
+            text: '将15g黄油隔水融化后倒入面糊拌匀，过筛一次，平底锅小火逐张摊成薄饼皮放凉。',
             items: [
-              { name: '淡奶油', type: 'ingredient', amount: 200, unit: 'ml' },
-              { name: '细砂糖', type: 'seasoning', amount: 20, unit: 'g' },
-              { name: '芒果', type: 'ingredient', amount: 250, unit: 'g' }
+              { type: 'seasoning', name: '黄油', amount: 15, unit: 'g' }
             ]
           },
           {
-            text: '取一张班戟皮，中间铺一层奶油、放一块芒果再盖一层奶油，四边折起包成枕头状，冷藏30分钟口感更佳。',
+            text: '将200ml淡奶油加入15g细砂糖打发至硬挺顺滑，取250g芒果肉切大块。',
+            items: [
+              { type: 'ingredient', name: '淡奶油', amount: 200, unit: 'ml' },
+              { type: 'seasoning', name: '细砂糖', amount: 15, unit: 'g' },
+              { type: 'ingredient', name: '芒果肉', amount: 250, unit: 'g' }
+            ]
+          },
+          {
+            text: '班戟皮中间挤一层奶油，放上芒果块再盖一层奶油，四边折叠包成枕头状冷藏1小时口感最佳。',
             items: []
           }
-        ],
-        tips: '淡奶油打发前需充分冷藏（12小时以上），打发至8-9分发不易塌陷，切开切面更漂亮。',
-        createdAt: Date.now() - 100000
+        ]
       }
     ];
 
@@ -627,6 +643,10 @@
         .replace(/"/g, '&quot;');
     }
 
+    function escapeRegExp(str = '') {
+      return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
     function formatNumber(num) {
       if (isNaN(num)) return '';
       const rounded = Math.round(num * 100) / 100;
@@ -634,229 +654,271 @@
     }
 
     function normalizeUnit(unit = '') {
-      const u = unit.trim();
-      const lower = u.toLowerCase();
-      if (['g', '克'].includes(lower)) return { group: 'weight', factor: 1, baseUnit: 'g' };
-      if (['kg', '千克', '公斤'].includes(lower)) return { group: 'weight', factor: 1000, baseUnit: 'g' };
-      if (u === '斤') return { group: 'weight', factor: 500, baseUnit: 'g' };
-      if (u === '两') return { group: 'weight', factor: 50, baseUnit: 'g' };
-
-      if (['ml', '毫升'].includes(lower)) return { group: 'volume', factor: 1, baseUnit: 'ml' };
-      if (['l', '升'].includes(lower)) return { group: 'volume', factor: 1000, baseUnit: 'ml' };
-
-      if (['勺', '汤匙', '大勺', '匙'].includes(u)) return { group: 'spoon', factor: 1, baseUnit: '勺' };
-      if (['小勺', '茶匙', '茶勺'].includes(u)) return { group: 'teaspoon', factor: 1, baseUnit: '小勺' };
-
-      return { group: `unit_${u}`, factor: 1, baseUnit: u };
+      const u = String(unit).trim();
+      return UNIT_ALIASES[u] || u;
     }
 
-    function getUnitFactor(unitGroup, unitLabel) {
-      if (unitGroup === 'weight') {
-        const found = WEIGHT_UNIT_OPTIONS.find(o => o.label === unitLabel);
-        return found ? found.factor : 1;
+    function getUnitFamily(unit = '') {
+      const u = normalizeUnit(unit);
+      if (UNIT_FAMILIES.weight.factors[u]) return 'weight';
+      if (UNIT_FAMILIES.volume.factors[u]) return 'volume';
+      return null;
+    }
+
+    function convertUnit(amount, fromUnit, toUnit) {
+      const famFrom = getUnitFamily(fromUnit);
+      const famTo = getUnitFamily(toUnit);
+      if (!famFrom || famFrom !== famTo) return amount;
+      const factors = UNIT_FAMILIES[famFrom].factors;
+      const baseVal = amount * factors[normalizeUnit(fromUnit)];
+      return baseVal / factors[normalizeUnit(toUnit)];
+    }
+
+    function classifyItemType(name = '') {
+      const n = name.trim();
+      if (!n) return 'ingredient';
+      for (const kw of SEASONING_KEYWORDS) {
+        if (n === kw || n.endsWith(kw) || n.includes(kw)) {
+          return 'seasoning';
+        }
       }
-      if (unitGroup === 'volume') {
-        const found = VOLUME_UNIT_OPTIONS.find(o => o.label === unitLabel);
-        return found ? found.factor : 1;
-      }
-      return 1;
+      return 'ingredient';
     }
 
     /**
-     * 自动汇总所有步骤中的食材与调味，支持单位换算、比例缩放与分步来源明细
+     * 中文烹饪文本智能提取当量
+     * 支持：2勺生抽、15ml食用油、半勺盐、猪肋排500g、少许葱花、适量盐
      */
-    function computeRecipeSummary(steps = [], multiplier = 1) {
+    function extractItemsFromText(text = '') {
+      const results = [];
+      const seen = new Set();
+      if (!text || !text.trim()) return results;
+
+      const cnNumMap = { '半': 0.5, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+      const unitPattern = 'kg|ml|g|L|l|千克|公斤|毫升|克|斤|两|汤匙|大勺|茶匙|小勺|勺|片|个|颗|根|块|段|瓣|把|只|条|碗|杯|滴|撮';
+
+      const parseNum = (str) => {
+        if (cnNumMap[str] !== undefined) return cnNumMap[str];
+        return parseFloat(str);
+      };
+
+      const cleanName = (raw) => {
+        return raw
+          .replace(/^(的|和|与|及|再|加|加入|放入|倒入|补加|撒上|撒入|淋入|挤入|切|将|把)+/, '')
+          .replace(/(切块|切片|切丁|切末|切丝|焯水|洗净|备用|打散|融化|翻炒|搅匀|没过|炒出|出汁|调味|即可|少许|适量).*$/, '')
+          .trim();
+      };
+
+      const addResult = (name, amount, unit) => {
+        const cleaned = cleanName(name);
+        if (!cleaned || cleaned.length > 10) return;
+        const normUnit = normalizeUnit(unit);
+        const key = `${cleaned}_${amount}_${normUnit}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        results.push({
+          type: classifyItemType(cleaned),
+          name: cleaned,
+          amount: amount,
+          unit: normUnit
+        });
+      };
+
+      // 模式1：数量 + 单位 + 名称（如 500g猪肋排、2勺生抽、半勺盐）
+      const regNumUnitName = new RegExp(`(\\d+(?:\\.\\d+)?|[半一二两三四五六七八九十])\\s*(${unitPattern})\\s*([\\u4e00-\\u9fa5]{1,8})`, 'g');
+      let match;
+      while ((match = regNumUnitName.exec(text)) !== null) {
+        const amt = parseNum(match[1]);
+        const unit = match[2];
+        const name = match[3];
+        if (!isNaN(amt) && amt > 0) {
+          addResult(name, amt, unit);
+        }
+      }
+
+      // 模式2：名称 + 数量 + 单位（如 猪肋排500g、生抽2勺、冰糖25g）
+      const regNameNumUnit = new RegExp(`([\\u4e00-\\u9fa5]{1,8})\\s*(\\d+(?:\\.\\d+)?|[半一二两三四五六七八九十])\\s*(${unitPattern})`, 'g');
+      while ((match = regNameNumUnit.exec(text)) !== null) {
+        const name = match[1];
+        const amt = parseNum(match[2]);
+        const unit = match[3];
+        if (!isNaN(amt) && amt > 0) {
+          addResult(name, amt, unit);
+        }
+      }
+
+      // 模式3：少许/适量 + 名称 或 名称 + 少许/适量
+      const regNonNum1 = /(适量|少许|若干)\s*([\u4e00-\u9fa5]{1,6})/g;
+      while ((match = regNonNum1.exec(text)) !== null) {
+        addResult(match[2], '', match[1]);
+      }
+      const regNonNum2 = /([\u4e00-\u9fa5]{1,6})\s*(适量|少许|若干)/g;
+      while ((match = regNonNum2.exec(text)) !== null) {
+        addResult(match[1], '', match[2]);
+      }
+
+      return results;
+    }
+
+    /**
+     * 汇总全菜所有步骤的食材与调味，支持同类单位自动累加及分步来源追踪
+     */
+    function summarizeRecipe(recipe) {
       const map = new Map();
+      const steps = recipe.steps || [];
 
       steps.forEach((step, stepIdx) => {
-        (step.items || []).forEach((item) => {
-          const name = (item.name || '').trim();
-          const unit = (item.unit || '').trim();
-          const rawAmount = parseFloat(item.amount);
-          const isNumeric = !isNaN(rawAmount) && rawAmount > 0 && !NON_NUMERIC_UNITS.includes(unit);
+        (step.items || []).forEach(it => {
+          const name = (it.name || '').trim();
           if (!name) return;
+          const type = it.type === 'seasoning' ? 'seasoning' : 'ingredient';
+          const unit = normalizeUnit(it.unit || '');
+          const rawAmt = parseFloat(it.amount);
+          const isNumeric = !isNaN(rawAmt) && rawAmt > 0 && !NON_NUMERIC_UNITS.includes(unit);
+          const family = isNumeric ? getUnitFamily(unit) : null;
 
-          const type = item.type === 'seasoning' ? 'seasoning' : 'ingredient';
-          const key = `${type}::${name}`;
+          // 同名且同分类、同单位体系的归为一项累加
+          const groupKey = `${type}::${name}::${isNumeric ? (family || unit) : 'nonnum_' + unit}`;
 
-          if (!map.has(key)) {
-            map.set(key, {
-              key,
-              name,
+          if (!map.has(groupKey)) {
+            map.set(groupKey, {
+              key: groupKey,
               type,
-              groups: new Map(),
-              nonNumericUnits: new Set(),
-              sources: [],
-              stepIndices: new Set()
+              name,
+              isNumeric,
+              family,
+              unit: isNumeric ? (family ? UNIT_FAMILIES[family].base : unit) : unit,
+              displayUnitOriginal: unit,
+              baseAmount: 0,
+              sources: []
             });
           }
 
-          const entry = map.get(key);
-          entry.stepIndices.add(stepIdx);
-
+          const entry = map.get(groupKey);
           if (isNumeric) {
-            const scaledAmount = rawAmount * multiplier;
-            const norm = normalizeUnit(unit);
-            if (!entry.groups.has(norm.group)) {
-              entry.groups.set(norm.group, { baseTotal: 0, scaledTotal: 0, baseUnit: norm.baseUnit });
-            }
-            const grp = entry.groups.get(norm.group);
-            grp.baseTotal += rawAmount * norm.factor;
-            grp.scaledTotal += scaledAmount * norm.factor;
-
-            entry.sources.push(`步骤${stepIdx + 1}(${formatNumber(scaledAmount)}${unit})`);
+            const addedBase = family ? convertUnit(rawAmt, unit, UNIT_FAMILIES[family].base) : rawAmt;
+            entry.baseAmount += addedBase;
+            entry.sources.push({
+              stepIdx,
+              amount: rawAmt,
+              unit: unit
+            });
           } else {
-            const label = unit || '适量';
-            entry.nonNumericUnits.add(label);
-            entry.sources.push(`步骤${stepIdx + 1}(${label})`);
+            entry.sources.push({
+              stepIdx,
+              amount: '',
+              unit: unit || '适量'
+            });
           }
         });
       });
 
       const ingredients = [];
       const seasonings = [];
-
-      map.forEach((entry) => {
-        const parts = [];
-        const baseParts = [];
-        entry.groups.forEach((grp) => {
-          parts.push(`${formatNumber(grp.scaledTotal)}${grp.baseUnit}`);
-          baseParts.push(`${formatNumber(grp.baseTotal)}${grp.baseUnit}`);
-        });
-        entry.nonNumericUnits.forEach((u) => {
-          parts.push(u);
-          baseParts.push(u);
-        });
-
-        const isEditable = entry.groups.size === 1;
-        let primaryGroup = null;
-        let baseTotal = 0;
-        let scaledTotal = 0;
-        let baseUnit = '';
-        if (isEditable) {
-          const [[grpName, grpData]] = Array.from(entry.groups.entries());
-          primaryGroup = grpName;
-          baseTotal = grpData.baseTotal;
-          scaledTotal = grpData.scaledTotal;
-          baseUnit = grpData.baseUnit;
-        }
-
-        const formatted = {
-          key: entry.key,
-          name: entry.name,
-          type: entry.type,
-          isEditable,
-          primaryGroup,
-          baseTotal,
-          scaledTotal,
-          baseUnit,
-          baseText: baseParts.join(' + '),
-          totalText: parts.join(' + '),
-          sourceText: entry.sources.join(' + '),
-          stepIndices: Array.from(entry.stepIndices)
-        };
-
-        if (entry.type === 'seasoning') seasonings.push(formatted);
-        else ingredients.push(formatted);
+      map.forEach(entry => {
+        if (entry.type === 'seasoning') seasonings.push(entry);
+        else ingredients.push(entry);
       });
 
-      return { ingredients, seasonings };
-    }
-
-    // 中文数字转阿拉伯数字
-    function parseChineseNum(str) {
-      if (!str) return NaN;
-      if (str === '半') return 0.5;
-      const map = { '零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
-      if (map[str] !== undefined) return map[str];
-      return parseFloat(str);
-    }
-
-    function guessItemType(name) {
-      return SEASONING_KEYWORDS.some(kw => name.includes(kw)) ? 'seasoning' : 'ingredient';
-    }
-
-    function cleanIngredientName(raw) {
-      return raw
-        .replace(/^(的|和|与|及|再加|加入|放入|倒入|撒入|撒|加|放|用|取|切|洗净|融化|打发|过筛)+/, '')
-        .replace(/(的|备用|洗净|切块|切丝|切片|切丁|切段|去皮|冷水下锅|大火|小火|中火|翻炒|焖煮|出锅|拌匀|搅匀|打散|过筛|静置).*$/, '')
-        .trim();
+      return { ingredients, seasonings, all: [...ingredients, ...seasonings] };
     }
 
     /**
-     * 强健的中文烹饪文本当量提取器
+     * 根据当前比例，智能改写制作步骤正文中的食材与调味用量
+     * 支持“数量+单位+名称”（如 2勺生抽、500g猪肋排）与“名称+数量+单位”（如 生抽2勺、冰糖30g）
+     * @param {Object} step 步骤对象
+     * @param {number} multiplier 换算倍率
+     * @param {boolean} forHtml true 返回带柔和陶土橙高亮标签的 HTML，false 返回用于保存的纯文本
      */
-    function extractItemsFromText(text = '') {
-      if (!text.trim()) return [];
-      const unitPattern = KNOWN_UNITS.join('|');
-      const numPattern = '(?:\\d+(?:\\.\\d+)?|半|[一二两三四五六七八九十])';
-      const results = [];
-      const seen = new Set();
+    function rewriteStepText(step, multiplier = 1, forHtml = true) {
+      const originalText = step.text || '';
+      if (Math.abs(multiplier - 1) <= 0.0001 || !step.items || !step.items.length) {
+        return forHtml ? escapeHtml(originalText) : originalText;
+      }
 
-      const segments = text.split(/[，,。；;、\n和与及]+/);
+      let workingText = originalText;
+      const tokens = [];
 
-      segments.forEach(seg => {
-        const s = seg.trim();
-        if (!s) return;
+      // 按名称长度降序排列，避免短词误伤长词（如先匹配“细砂糖”再匹配“糖”）
+      const numericItems = step.items
+        .filter(it => {
+          const rawAmt = parseFloat(it.amount);
+          return it.name && !isNaN(rawAmt) && rawAmt > 0 && !NON_NUMERIC_UNITS.includes(it.unit);
+        })
+        .sort((a, b) => (b.name || '').length - (a.name || '').length);
 
-        // 模式1：数量+单位+名称（如：2勺生抽、15ml食用油、半勺盐、0.5斤五花肉）
-        const reg1 = new RegExp(`(${numPattern})\\s*(${unitPattern})\\s*([\\u4e00-\\u9fa5]{1,6})`, 'g');
-        let m;
-        while ((m = reg1.exec(s)) !== null) {
-          const amount = parseChineseNum(m[1]);
-          const unit = m[2];
-          const name = cleanIngredientName(m[3]);
-          if (!isNaN(amount) && amount > 0 && name && !seen.has(`${name}-${amount}-${unit}`)) {
-            seen.add(`${name}-${amount}-${unit}`);
-            results.push({ name, type: guessItemType(name), amount, unit });
-          }
-        }
+      const numToCnMap = { 0.5: '半', 1: '一', 2: '二|两', 3: '三', 4: '四', 5: '五', 6: '六', 7: '七', 8: '八', 9: '九', 10: '十' };
 
-        // 模式2：名称+数量+单位（如：猪肋排500g、生抽2勺）
-        const reg2 = new RegExp(`([\\u4e00-\\u9fa5]{1,6})\\s*(${numPattern})\\s*(${unitPattern})`, 'g');
-        while ((m = reg2.exec(s)) !== null) {
-          const name = cleanIngredientName(m[1]);
-          const amount = parseChineseNum(m[2]);
-          const unit = m[3];
-          if (!isNaN(amount) && amount > 0 && name && !seen.has(`${name}-${amount}-${unit}`)) {
-            seen.add(`${name}-${amount}-${unit}`);
-            results.push({ name, type: guessItemType(name), amount, unit });
-          }
-        }
+      numericItems.forEach(it => {
+        const rawAmt = parseFloat(it.amount);
+        const rawAmtStr = formatNumber(rawAmt);
+        const newAmtStr = formatNumber(rawAmt * multiplier);
+        const unit = (it.unit || '').trim();
+        const name = (it.name || '').trim();
 
-        // 模式3：非数值用量（如：少许葱花、适量清水）
-        const reg3 = /(适量|少许|若干)\s*([\u4e00-\u9fa5]{1,5})/g;
-        while ((m = reg3.exec(s)) !== null) {
-          const unit = m[1];
-          const name = cleanIngredientName(m[2]);
-          if (name && !seen.has(`${name}-${unit}`)) {
-            seen.add(`${name}-${unit}`);
-            results.push({ name, type: guessItemType(name), amount: '', unit });
-          }
-        }
+        const numPatterns = [escapeRegExp(rawAmtStr)];
+        if (numToCnMap[rawAmt]) numPatterns.push(numToCnMap[rawAmt]);
+        const numRegex = `(?:${numPatterns.join('|')})`;
+        const unitRegex = escapeRegExp(unit);
+        const nameRegex = escapeRegExp(name);
+
+        const makeToken = (textVal) => {
+          const idx = tokens.length;
+          tokens.push(textVal);
+          return `@@SCALED_TOK_${idx}@@`;
+        };
+
+        // 优先匹配：数量 + 单位 + 名称（如 2勺生抽、15ml食用油、500g猪肋排）
+        const regBefore = new RegExp(`${numRegex}\\s*${unitRegex}\\s*${nameRegex}`, 'g');
+        workingText = workingText.replace(regBefore, () => {
+          const tok = makeToken(`${newAmtStr}${unit}`);
+          return `${tok}${name}`;
+        });
+
+        // 其次匹配：名称 + 数量 + 单位（如 生抽2勺、冰糖30g）
+        const regAfter = new RegExp(`${nameRegex}\\s*${numRegex}\\s*${unitRegex}`, 'g');
+        workingText = workingText.replace(regAfter, () => {
+          const tok = makeToken(`${newAmtStr}${unit}`);
+          return `${name}${tok}`;
+        });
       });
 
-      return results;
+      if (forHtml) {
+        let html = escapeHtml(workingText);
+        tokens.forEach((val, idx) => {
+          const badge = `<span class="inline-block px-1.5 py-0.5 mx-0.5 rounded-md bg-terracotta-light text-terracotta-dark font-bold border border-terracotta/25">${escapeHtml(val)}</span>`;
+          html = html.replace(`@@SCALED_TOK_${idx}@@`, badge);
+        });
+        return html;
+      } else {
+        let plain = workingText;
+        tokens.forEach((val, idx) => {
+          plain = plain.replace(`@@SCALED_TOK_${idx}@@`, val);
+        });
+        return plain;
+      }
     }
 
     // ==================== 全局状态 ====================
-    let recipes = [...DEFAULT_RECIPES];
+    let recipes = [];
     let currentCategory = '全部';
+    let onlyFavorites = false;
     let searchQuery = '';
-    let favOnly = false;
-    let activeRecipeId = null;
-    let highlightedKey = null;
-    let checkedItemsMap = {}; // recipeId -> Set(itemKey)
-    let pendingDeleteId = null;
 
-    // 智能算料状态
+    let activeRecipeId = null;
+    let pendingDeleteId = null;
+    let checkedItemsMap = {}; // { recipeId: Set(itemKey) }
+    let highlightedItemKey = null;
+    let toastTimer = null;
+
+    // 详情页直接调量状态（反推全菜比例）
     let scaleState = {
       ratio: 1,
       anchorKey: null,
       anchorName: '',
       anchorDisplayText: '',
       baseText: '',
-      selectedUnits: {}
+      selectedUnits: {} // { itemKey: 'g' | 'kg' | '斤' | '两' | 'ml' | 'L' }
     };
 
     function resetScaleState() {
@@ -869,11 +931,6 @@
         selectedUnits: {}
       };
     }
-
-    // Firebase 状态
-    let db = null;
-    let currentUser = null;
-    const appId = typeof __app_id !== 'undefined' ? __app_id : 'my-recipes-journal';
 
     // ==================== DOM 引用 ====================
     const els = {
@@ -890,8 +947,6 @@
 
       // 详情弹窗
       detailModal: document.getElementById('detailModal'),
-      detailScrollArea: document.getElementById('detailScrollArea'),
-      closeDetailBtn: document.getElementById('closeDetailBtn'),
       detailEmoji: document.getElementById('detailEmoji'),
       detailCategory: document.getElementById('detailCategory'),
       detailTime: document.getElementById('detailTime'),
@@ -902,15 +957,17 @@
       detailFavText: document.getElementById('detailFavText'),
       detailEditBtn: document.getElementById('detailEditBtn'),
       detailDeleteBtn: document.getElementById('detailDeleteBtn'),
+      closeDetailBtn: document.getElementById('closeDetailBtn'),
       scaleStatusBar: document.getElementById('scaleStatusBar'),
       scaleStatusText: document.getElementById('scaleStatusText'),
+      saveScaledAsOriginalBtn: document.getElementById('saveScaledAsOriginalBtn'),
       resetScaleBtn: document.getElementById('resetScaleBtn'),
       ingProgressBadge: document.getElementById('ingProgressBadge'),
       seasonProgressBadge: document.getElementById('seasonProgressBadge'),
       detailSummaryIngredients: document.getElementById('detailSummaryIngredients'),
       detailSummarySeasonings: document.getElementById('detailSummarySeasonings'),
-      clearHighlightBtn: document.getElementById('clearHighlightBtn'),
       detailSteps: document.getElementById('detailSteps'),
+      clearHighlightBtn: document.getElementById('clearHighlightBtn'),
       detailTipsSection: document.getElementById('detailTipsSection'),
       detailTips: document.getElementById('detailTips'),
 
@@ -941,256 +998,354 @@
       toast: document.getElementById('toast')
     };
 
-    // ==================== Toast 轻提示 ====================
-    let toastTimer = null;
+    // ==================== Toast 提示 ====================
     function showToast(msg) {
       els.toast.textContent = msg;
       els.toast.classList.remove('opacity-0', 'translate-y-3');
       els.toast.classList.add('opacity-100', 'translate-y-0');
-      clearTimeout(toastTimer);
+      if (toastTimer) clearTimeout(toastTimer);
       toastTimer = setTimeout(() => {
         els.toast.classList.add('opacity-0', 'translate-y-3');
         els.toast.classList.remove('opacity-100', 'translate-y-0');
       }, 2400);
     }
 
-    // ==================== Firebase 初始化与数据同步 ====================
-    async function initCloudSync() {
+    // ==================== 本地离线存储（localStorage） ====================
+    function loadRecipesFromStorage() {
       try {
-        if (typeof __firebase_config === 'undefined' || !__firebase_config) {
-          els.syncStatusText.textContent = '📖 美食手账 · 本地会话模式';
-          return;
-        }
-        const firebaseConfig = JSON.parse(__firebase_config);
-        const app = initializeApp(firebaseConfig);
-        const auth = getAuth(app);
-        db = getFirestore(app);
-
-        // 遵循规则 3：先完成认证再执行任何 Firestore 操作
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          const cred = await signInWithCustomToken(auth, __initial_auth_token);
-          currentUser = cred.user;
-        } else {
-          const cred = await signInAnonymously(auth);
-          currentUser = cred.user;
-        }
-
-        if (!currentUser) return;
-
-        // 遵循规则 1 & 2：严格用户私有路径 + 简单 collection 查询
-        const colRef = collection(db, 'artifacts', appId, 'users', currentUser.uid, 'recipes');
-        onSnapshot(
-          colRef,
-          (snapshot) => {
-            if (snapshot.empty) {
-              // 首次使用写入 3 道内置示例菜谱
-              DEFAULT_RECIPES.forEach(r => saveRecipeToCloud(r));
-              recipes = [...DEFAULT_RECIPES];
-            } else {
-              const list = [];
-              snapshot.forEach(docSnap => {
-                list.push({ id: docSnap.id, ...docSnap.data() });
-              });
-              list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-              recipes = list;
-            }
-            els.syncStatusText.textContent = '☁️ 美食手账已自动同步';
-            renderRecipeGrid();
-            if (activeRecipeId && !els.detailModal.classList.contains('hidden')) {
-              const updated = recipes.find(r => r.id === activeRecipeId);
-              if (updated) renderDetailModal(updated);
-            }
-          },
-          (err) => {
-            console.error('Firestore 监听失败，已降级为本地模式:', err);
-            els.syncStatusText.textContent = '📖 美食手账 · 本地会话模式';
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            recipes = parsed;
+            els.syncStatusText.textContent = '💾 本地离线存储已就绪（数据自动保存在本机）';
+            return;
           }
-        );
+        }
       } catch (err) {
-        console.error('云同步初始化异常:', err);
-        els.syncStatusText.textContent = '📖 美食手账 · 本地会话模式';
+        console.error('读取本地菜谱失败，使用内置示例:', err);
       }
+      recipes = JSON.parse(JSON.stringify(DEFAULT_RECIPES));
+      saveRecipesToStorage();
+      els.syncStatusText.textContent = '💾 本地离线存储已就绪（已加载经典示例菜谱）';
     }
 
-    async function saveRecipeToCloud(recipeObj) {
-      if (!db || !currentUser) return;
+    function saveRecipesToStorage() {
       try {
-        const docRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'recipes', recipeObj.id);
-        await setDoc(docRef, recipeObj);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(recipes));
       } catch (err) {
-        console.error('保存菜谱失败:', err);
-      }
-    }
-
-    async function deleteRecipeFromCloud(recipeId) {
-      if (!db || !currentUser) return;
-      try {
-        const docRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'recipes', recipeId);
-        await deleteDoc(docRef);
-      } catch (err) {
-        console.error('删除菜谱失败:', err);
+        console.error('保存本地菜谱失败:', err);
+        showToast('本地存储空间不足，保存失败');
       }
     }
 
     // ==================== 列表页渲染 ====================
     function renderCategoryTabs() {
       els.categoryTabs.innerHTML = CATEGORIES.map(cat => {
-        const active = currentCategory === cat;
+        const active = cat === currentCategory;
         return `
           <button
             type="button"
-            data-cat="${cat}"
-            class="cat-tab-btn px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
+            data-cat="${escapeHtml(cat)}"
+            class="cat-tab px-3.5 py-1.5 rounded-full text-xs font-medium transition border ${
               active
-                ? 'bg-terracotta text-white shadow-sm'
-                : 'bg-white text-cocoa-muted border border-borderWarm hover:border-terracotta/40 hover:text-cocoa'
+                ? 'bg-terracotta text-white border-terracotta shadow-sm'
+                : 'bg-white text-cocoa-muted border-borderWarm hover:border-terracotta/50 hover:text-cocoa'
             }"
-          >
-            ${cat}
-          </button>
+          >${escapeHtml(cat)}</button>
         `;
       }).join('');
     }
 
-    function getFilteredRecipes() {
-      const q = searchQuery.trim().toLowerCase();
-      return recipes.filter(r => {
-        if (currentCategory !== '全部' && r.category !== currentCategory) return false;
-        if (favOnly && !r.favorite) return false;
-        if (!q) return true;
-        const inTitle = (r.title || '').toLowerCase().includes(q);
-        const inDesc = (r.description || '').toLowerCase().includes(q);
-        const inItems = (r.steps || []).some(s =>
-          (s.items || []).some(it => (it.name || '').toLowerCase().includes(q))
-        );
-        return inTitle || inDesc || inItems;
-      });
-    }
-
     function renderRecipeGrid() {
-      const list = getFilteredRecipes();
-      if (list.length === 0) {
+      const q = searchQuery.trim().toLowerCase();
+      const filtered = recipes.filter(r => {
+        if (currentCategory !== '全部' && r.category !== currentCategory) return false;
+        if (onlyFavorites && !r.favorite) return false;
+        if (!q) return true;
+        const summary = summarizeRecipe(r);
+        const itemNames = summary.all.map(i => i.name).join(' ');
+        const haystack = `${r.title} ${r.desc || ''} ${r.category || ''} ${itemNames}`.toLowerCase();
+        return haystack.includes(q);
+      });
+
+      if (filtered.length === 0) {
         els.recipeGrid.innerHTML = '';
         els.emptyState.classList.remove('hidden');
         return;
       }
-      els.emptyState.classList.add('hidden');
 
-      els.recipeGrid.innerHTML = list.map(r => {
-        const summary = computeRecipeSummary(r.steps, 1);
-        const grad = CATEGORY_GRADIENTS[r.category] || 'from-[#F7EFE6] to-[#EFE4D6]';
+      els.emptyState.classList.add('hidden');
+      els.recipeGrid.innerHTML = filtered.map(r => {
+        const summary = summarizeRecipe(r);
+        const grad = CARD_GRADIENTS[r.category] || 'from-[#FAF2E8] to-[#F3E5D5]';
+        const previewTags = summary.ingredients.slice(0, 3).map(it =>
+          `<span class="px-2 py-0.5 rounded-lg bg-sage-light/80 text-sage-dark text-[11px]">${escapeHtml(it.name)}</span>`
+        ).join('');
 
         return `
           <article
-            data-recipe-id="${escapeHtml(r.id)}"
-            class="recipe-card group bg-white rounded-3xl border border-borderWarm shadow-soft hover:shadow-cardHover hover:-translate-y-1 transition-all duration-300 overflow-hidden flex flex-col cursor-pointer"
+            data-id="${escapeHtml(r.id)}"
+            class="recipe-card group bg-white rounded-3xl border border-borderWarm shadow-soft hover:shadow-cardHover hover:-translate-y-0.5 transition-all duration-200 overflow-hidden cursor-pointer flex flex-col"
           >
-            <!-- 柔和渐变封面头图 -->
-            <div class="relative h-36 bg-gradient-to-br ${grad} flex items-center justify-center p-4">
-              <span class="text-6xl group-hover:scale-110 transition-transform duration-300 select-none drop-shadow-sm">
+            <!-- 柔和渐变封面 -->
+            <div class="relative h-28 bg-gradient-to-br ${grad} px-5 py-4 flex items-center justify-between">
+              <div class="w-14 h-14 rounded-2xl bg-white/90 backdrop-blur-sm border border-white shadow-sm flex items-center justify-center text-3xl group-hover:scale-105 transition-transform select-none">
                 ${escapeHtml(r.emoji || '🍳')}
-              </span>
-              <span class="absolute top-3.5 left-3.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-white/90 text-terracotta-dark shadow-sm backdrop-blur-sm">
-                ${escapeHtml(r.category || '家常快手')}
-              </span>
-              <button
-                type="button"
-                data-fav-id="${escapeHtml(r.id)}"
-                class="card-fav-btn absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-white/90 hover:bg-white shadow-sm flex items-center justify-center text-base transition active:scale-90 ${r.favorite ? 'text-terracotta' : 'text-cocoa-subtle hover:text-terracotta'}"
-                title="${r.favorite ? '取消收藏' : '收藏菜谱'}"
-              >
-                ${r.favorite ? '♥' : '♡'}
-              </button>
-            </div>
-
-            <!-- 卡片信息体 -->
-            <div class="p-5 flex-1 flex flex-col">
-              <div class="flex items-start justify-between gap-2 mb-1.5">
-                <h2 class="text-base sm:text-lg font-serif font-bold text-cocoa group-hover:text-terracotta transition leading-snug">
-                  ${escapeHtml(r.title)}
-                </h2>
-                <span class="shrink-0 text-[11px] text-cocoa-muted bg-journal px-2 py-0.5 rounded-lg border border-borderWarm/80">
+              </div>
+              <div class="flex flex-col items-end gap-2">
+                <button
+                  type="button"
+                  data-fav-id="${escapeHtml(r.id)}"
+                  class="card-fav-btn w-8 h-8 rounded-full bg-white/85 hover:bg-white shadow-sm flex items-center justify-center text-sm transition ${r.favorite ? 'text-terracotta' : 'text-cocoa-subtle hover:text-terracotta'}"
+                  title="${r.favorite ? '取消收藏' : '收藏'}"
+                >
+                  ${r.favorite ? '♥' : '☆'}
+                </button>
+                <span class="px-2.5 py-0.5 rounded-full bg-white/80 text-[11px] font-medium text-cocoa-muted">
                   ⏱ ${escapeHtml(r.time || '20分钟')}
                 </span>
               </div>
+            </div>
 
-              <p class="text-xs sm:text-sm text-cocoa-muted line-clamp-2 leading-relaxed mb-4 flex-1">
-                ${escapeHtml(r.description || '点击查看详细步骤与智能算料清单')}
+            <!-- 卡片内容 -->
+            <div class="p-5 flex-1 flex flex-col">
+              <div class="flex items-center justify-between gap-2 mb-1.5">
+                <span class="text-[11px] font-medium text-terracotta-dark bg-terracotta-light px-2 py-0.5 rounded-full">
+                  ${escapeHtml(r.category || '家常快手')}
+                </span>
+                <span class="text-[11px] text-cocoa-subtle">
+                  ${summary.ingredients.length}种食材 · ${summary.seasonings.length}种调味
+                </span>
+              </div>
+
+              <h3 class="text-base font-serif font-bold text-cocoa group-hover:text-terracotta-dark transition truncate">
+                ${escapeHtml(r.title)}
+              </h3>
+              <p class="text-xs text-cocoa-muted mt-1.5 line-clamp-2 leading-relaxed flex-1">
+                ${escapeHtml(r.desc || '点击查看详细食材配比与制作步骤')}
               </p>
 
-              <!-- 底部统计微标 -->
-              <div class="pt-3 border-t border-borderWarm/70 flex items-center justify-between text-[11px] font-medium">
-                <div class="flex items-center gap-2">
-                  <span class="px-2 py-0.5 rounded-lg bg-sage-light text-sage-dark">🥬 ${summary.ingredients.length}种食材</span>
-                  <span class="px-2 py-0.5 rounded-lg bg-amberWarm-light text-amberWarm-dark">🧂 ${summary.seasonings.length}种调味</span>
-                </div>
-                <span class="text-terracotta-dark group-hover:translate-x-0.5 transition-transform">查看做法 →</span>
-              </div>
+              ${previewTags ? `<div class="mt-3.5 pt-3 border-t border-borderWarm/60 flex flex-wrap gap-1.5">${previewTags}</div>` : ''}
             </div>
           </article>
         `;
       }).join('');
     }
 
-    // ==================== 详情弹窗与智能算料渲染 ====================
+    // ==================== 详情弹窗渲染 ====================
     function openDetailModal(recipeId) {
-      const recipe = recipes.find(r => r.id === recipeId);
-      if (!recipe) return;
+      const r = recipes.find(item => item.id === recipeId);
+      if (!r) return;
       activeRecipeId = recipeId;
-      highlightedKey = null;
+      highlightedItemKey = null;
       resetScaleState();
-      if (!checkedItemsMap[recipeId]) {
-        checkedItemsMap[recipeId] = new Set();
-      }
-      renderDetailModal(recipe);
+      renderDetailModal(r);
       els.detailModal.classList.remove('hidden');
-      document.body.style.overflow = 'hidden';
+      document.body.classList.add('overflow-hidden');
     }
 
     function closeDetailModal() {
       els.detailModal.classList.add('hidden');
-      document.body.style.overflow = '';
+      document.body.classList.remove('overflow-hidden');
+      activeRecipeId = null;
+      highlightedItemKey = null;
     }
 
-    function updateScaleStatusUI() {
-      if (scaleState.anchorKey && Math.abs(scaleState.ratio - 1) > 0.0001) {
+    function getCheckedSet(recipeId) {
+      if (!checkedItemsMap[recipeId]) checkedItemsMap[recipeId] = new Set();
+      return checkedItemsMap[recipeId];
+    }
+
+    function renderDetailModal(recipe) {
+      els.detailEmoji.textContent = recipe.emoji || '🍳';
+      els.detailCategory.textContent = recipe.category || '家常快手';
+      els.detailTime.textContent = `⏱ ${recipe.time || '20分钟'}`;
+      els.detailTitle.textContent = recipe.title;
+      els.detailDesc.textContent = recipe.desc || '';
+
+      els.detailFavIcon.textContent = recipe.favorite ? '♥' : '☆';
+      els.detailFavIcon.className = `text-sm ${recipe.favorite ? 'text-terracotta' : 'text-cocoa-muted'}`;
+      els.detailFavText.textContent = recipe.favorite ? '已收藏' : '收藏';
+
+      if (recipe.tips && recipe.tips.trim()) {
+        els.detailTipsSection.classList.remove('hidden');
+        els.detailTips.textContent = recipe.tips;
+      } else {
+        els.detailTipsSection.classList.add('hidden');
+      }
+
+      // 换算状态条
+      const isScaled = Math.abs(scaleState.ratio - 1) > 0.0001;
+      if (isScaled && scaleState.anchorName) {
         els.scaleStatusBar.classList.remove('hidden');
-        els.scaleStatusText.textContent = `已按「${scaleState.anchorName} ${scaleState.anchorDisplayText}」等比换算全菜用量（原谱 ${scaleState.baseText}）`;
+        els.scaleStatusText.textContent = `已按「${scaleState.anchorName} ${scaleState.anchorDisplayText}」等比换算全菜（约 ${formatNumber(scaleState.ratio)} 倍）`;
       } else {
         els.scaleStatusBar.classList.add('hidden');
       }
+
+      // 取消高亮按钮
+      els.clearHighlightBtn.classList.toggle('hidden', !highlightedItemKey);
+
+      const summary = summarizeRecipe(recipe);
+      const checkedSet = getCheckedSet(recipe.id);
+
+      // 渲染进度微标
+      const ingCheckedCount = summary.ingredients.filter(it => checkedSet.has(it.key)).length;
+      const seasonCheckedCount = summary.seasonings.filter(it => checkedSet.has(it.key)).length;
+      els.ingProgressBadge.textContent = `${ingCheckedCount}/${summary.ingredients.length}`;
+      els.seasonProgressBadge.textContent = `${seasonCheckedCount}/${summary.seasonings.length}`;
+
+      // 渲染食材与调味列表
+      els.detailSummaryIngredients.innerHTML = summary.ingredients.length
+        ? summary.ingredients.map(it => renderSummaryItemHtml(it, checkedSet.has(it.key), 'sage')).join('')
+        : '<li class="text-xs text-cocoa-subtle py-2">暂无记录食材</li>';
+
+      els.detailSummarySeasonings.innerHTML = summary.seasonings.length
+        ? summary.seasonings.map(it => renderSummaryItemHtml(it, checkedSet.has(it.key), 'amberWarm')).join('')
+        : '<li class="text-xs text-cocoa-subtle py-2">暂无记录调味</li>';
+
+      // 渲染制作步骤
+      renderDetailSteps(recipe, summary);
     }
 
-    function renderStepsHTML(r, multiplier, highlightedStepIndices) {
-      return (r.steps || []).map((step, idx) => {
-        const isHighlighted = highlightedStepIndices.has(idx);
+    function renderSummaryItemHtml(item, isChecked, themeColor) {
+      const isAnchor = scaleState.anchorKey === item.key && Math.abs(scaleState.ratio - 1) > 0.0001;
+      const isHighlighted = highlightedItemKey === item.key;
+
+      // 计算当前显示单位与数值
+      let displayUnit = item.unit;
+      let displayVal = '';
+      if (item.isNumeric) {
+        if (item.family) {
+          displayUnit = scaleState.selectedUnits[item.key] || item.displayUnitOriginal || UNIT_FAMILIES[item.family].base;
+          const scaledBase = item.baseAmount * scaleState.ratio;
+          displayVal = formatNumber(convertUnit(scaledBase, UNIT_FAMILIES[item.family].base, displayUnit));
+        } else {
+          displayVal = formatNumber(item.baseAmount * scaleState.ratio);
+        }
+      }
+
+      // 多步骤来源明细
+      let breakdownHtml = '';
+      if (item.sources.length > 1) {
+        const parts = item.sources.map(s => {
+          const val = item.isNumeric ? `${formatNumber(s.amount * scaleState.ratio)}${s.unit}` : s.unit;
+          return `步骤${s.stepIdx + 1}(${escapeHtml(val)})`;
+        }).join(' + ');
+        breakdownHtml = `<div class="text-[11px] text-cocoa-subtle mt-0.5 pl-6 leading-snug">${parts}</div>`;
+      }
+
+      // 右侧手账胶囊输入框 / 单位切换
+      let controlHtml = '';
+      if (item.isNumeric) {
+        let unitControl = `<span class="text-xs text-cocoa-muted pr-2 select-none">${escapeHtml(displayUnit)}</span>`;
+        if (item.family) {
+          const opts = UNIT_FAMILIES[item.family].options.map(u =>
+            `<option value="${u}" ${u === displayUnit ? 'selected' : ''}>${u}</option>`
+          ).join('');
+          unitControl = `
+            <select
+              data-unit-key="${escapeHtml(item.key)}"
+              class="summary-unit-select bg-transparent text-xs font-medium text-cocoa-muted hover:text-cocoa pr-1.5 py-1 focus:outline-none cursor-pointer"
+              title="切换单位"
+            >${opts}</select>
+          `;
+        }
+
+        controlHtml = `
+          <div class="flex items-center rounded-xl border transition shrink-0 ${
+            isAnchor
+              ? 'bg-terracotta-light border-terracotta shadow-sm'
+              : 'bg-white border-borderWarm hover:border-terracotta/50 focus-within:border-terracotta focus-within:ring-2 focus-within:ring-terracotta/15'
+          }">
+            <input
+              type="number"
+              step="any"
+              min="0.01"
+              data-scale-key="${escapeHtml(item.key)}"
+              data-item-name="${escapeHtml(item.name)}"
+              data-base-amount="${item.baseAmount}"
+              data-family="${item.family || ''}"
+              data-unit="${escapeHtml(displayUnit)}"
+              value="${escapeHtml(displayVal)}"
+              class="summary-qty-input w-16 sm:w-18 pl-2.5 pr-1 py-1 text-right text-xs sm:text-sm font-semibold bg-transparent text-cocoa focus:outline-none"
+            />
+            ${unitControl}
+          </div>
+        `;
+      } else {
+        controlHtml = `
+          <span class="px-2.5 py-1 rounded-xl bg-white/80 border border-borderWarm/70 text-xs text-cocoa-muted shrink-0">
+            ${escapeHtml(item.unit || '适量')}
+          </span>
+        `;
+      }
+
+      const checkBg = themeColor === 'sage'
+        ? (isChecked ? 'bg-sage border-sage text-white' : 'bg-white border-sage/40 text-transparent hover:border-sage')
+        : (isChecked ? 'bg-amberWarm border-amberWarm text-white' : 'bg-white border-amberWarm/40 text-transparent hover:border-amberWarm');
+
+      return `
+        <li class="rounded-xl p-1.5 -mx-1.5 transition ${isHighlighted ? 'bg-terracotta-light/70 ring-1 ring-terracotta/30' : 'hover:bg-white/70'}">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                data-check-key="${escapeHtml(item.key)}"
+                class="prep-check-btn w-4.5 h-4.5 w-[18px] h-[18px] rounded-md border flex items-center justify-center text-[10px] shrink-0 transition ${checkBg}"
+                title="标记已备好"
+              >✓</button>
+              <button
+                type="button"
+                data-highlight-key="${escapeHtml(item.key)}"
+                class="highlight-item-btn text-left text-sm font-medium truncate transition ${
+                  isChecked ? 'line-through text-cocoa-subtle' : 'text-cocoa hover:text-terracotta-dark'
+                }"
+                title="点击高亮对应制作步骤"
+              >
+                ${escapeHtml(item.name)}
+              </button>
+              ${isAnchor ? '<span class="px-1.5 py-0.5 rounded-md bg-terracotta text-white text-[10px] font-semibold shrink-0">基准</span>' : ''}
+            </div>
+            ${controlHtml}
+          </div>
+          ${breakdownHtml}
+        </li>
+      `;
+    }
+
+    function renderDetailSteps(recipe, summary) {
+      const steps = recipe.steps || [];
+      const multiplier = scaleState.ratio;
+
+      // 计算被高亮食材所关联的步骤索引
+      const highlightedSteps = new Set();
+      if (highlightedItemKey) {
+        const target = summary.all.find(it => it.key === highlightedItemKey);
+        if (target) target.sources.forEach(s => highlightedSteps.add(s.stepIdx));
+      }
+
+      els.detailSteps.innerHTML = steps.map((step, idx) => {
+        const isHighlighted = highlightedSteps.has(idx);
         const badges = (step.items || []).map(it => {
           const rawAmt = parseFloat(it.amount);
           const isNum = !isNaN(rawAmt) && rawAmt > 0 && !NON_NUMERIC_UNITS.includes(it.unit);
-          const amtText = isNum ? `${formatNumber(rawAmt * multiplier)}${escapeHtml(it.unit)}` : escapeHtml(it.unit || '适量');
-          const itemKey = `${it.type === 'seasoning' ? 'seasoning' : 'ingredient'}::${(it.name || '').trim()}`;
-          const isBadgeActive = highlightedKey === itemKey;
-
+          const amtText = isNum ? `${formatNumber(rawAmt * multiplier)}${it.unit || ''}` : (it.unit || '适量');
           const cls = it.type === 'seasoning'
-            ? (isBadgeActive ? 'bg-amberWarm text-white border-amberWarm' : 'bg-amberWarm-light text-amberWarm-dark border-amberWarm/20')
-            : (isBadgeActive ? 'bg-sage text-white border-sage' : 'bg-sage-light text-sage-dark border-sage/20');
-
-          return `
-            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-medium border ${cls} transition">
-              <span>${it.type === 'seasoning' ? '🧂' : '🥬'}</span>
-              <span>${escapeHtml(it.name)} ${amtText}</span>
-            </span>
-          `;
+            ? 'bg-amberWarm-light/90 text-amberWarm-dark border-amberWarm/20'
+            : 'bg-sage-light/90 text-sage-dark border-sage/20';
+          return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium border ${cls}">${escapeHtml(it.name)} <strong>${escapeHtml(amtText)}</strong></span>`;
         }).join('');
 
         return `
-          <li class="p-4 sm:p-4.5 rounded-2xl border transition ${isHighlighted ? 'step-highlight' : 'bg-journal/45 border-borderWarm/90'}">
+          <li class="p-4 rounded-2xl border transition ${isHighlighted ? 'step-highlight' : 'bg-journal/45 border-borderWarm/90'}">
             <div class="flex items-start gap-3.5">
               <span class="w-6 h-6 rounded-full bg-terracotta text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
                 ${idx + 1}
               </span>
               <div class="flex-1 min-w-0">
-                <p class="text-sm text-cocoa leading-relaxed">${escapeHtml(step.text)}</p>
+                <p class="text-sm text-cocoa leading-relaxed">${rewriteStepText(step, multiplier, true)}</p>
                 ${badges ? `<div class="mt-2.5 flex flex-wrap gap-1.5">${badges}</div>` : ''}
               </div>
             </div>
@@ -1199,332 +1354,7 @@
       }).join('');
     }
 
-    function renderDetailModal(r) {
-      const multiplier = scaleState.ratio;
-      els.detailEmoji.textContent = r.emoji || '🍳';
-      els.detailCategory.textContent = r.category || '家常快手';
-      els.detailTime.textContent = `⏱ ${r.time || '约20分钟'}`;
-      els.detailTitle.textContent = r.title;
-      els.detailDesc.textContent = r.description || '';
-
-      els.detailFavIcon.textContent = r.favorite ? '♥' : '♡';
-      els.detailFavIcon.className = r.favorite ? 'text-terracotta text-sm' : 'text-cocoa-subtle text-sm';
-      els.detailFavText.textContent = r.favorite ? '已收藏' : '收藏';
-
-      updateScaleStatusUI();
-
-      const summary = computeRecipeSummary(r.steps, multiplier);
-      const checkedSet = checkedItemsMap[r.id] || new Set();
-
-      // 独立更新食材与调味的备菜进度
-      const ingChecked = summary.ingredients.filter(it => checkedSet.has(it.key)).length;
-      const seasonChecked = summary.seasonings.filter(it => checkedSet.has(it.key)).length;
-      els.ingProgressBadge.textContent = `${ingChecked}/${summary.ingredients.length}`;
-      els.seasonProgressBadge.textContent = `${seasonChecked}/${summary.seasonings.length}`;
-
-      const renderSummaryList = (list, emptyText) => {
-        if (!list.length) {
-          return `<li class="text-xs text-cocoa-subtle py-4 text-center">${emptyText}</li>`;
-        }
-        return list.map(it => {
-          const isChecked = checkedSet.has(it.key);
-          const isHighlighted = highlightedKey === it.key;
-          const isAnchor = scaleState.anchorKey === it.key && Math.abs(multiplier - 1) > 0.0001;
-
-          let rightControlHtml = '';
-          if (it.isEditable) {
-            const activeUnit = scaleState.selectedUnits[it.key] || it.baseUnit;
-            const factor = getUnitFactor(it.primaryGroup, activeUnit);
-            const displayVal = formatNumber(it.scaledTotal / factor);
-
-            let unitHtml = `<span class="text-xs font-medium text-cocoa-muted pr-1.5 select-none">${escapeHtml(activeUnit)}</span>`;
-            if (it.primaryGroup === 'weight' || it.primaryGroup === 'volume') {
-              const opts = it.primaryGroup === 'weight' ? WEIGHT_UNIT_OPTIONS : VOLUME_UNIT_OPTIONS;
-              unitHtml = `
-                <select
-                  data-unit-key="${escapeHtml(it.key)}"
-                  data-unit-group="${it.primaryGroup}"
-                  class="scale-unit-select bg-transparent text-xs font-semibold text-cocoa-muted hover:text-terracotta-dark focus:outline-none cursor-pointer pr-1"
-                  title="切换单位自动换算"
-                >
-                  ${opts.map(o => `<option value="${o.label}" ${o.label === activeUnit ? 'selected' : ''}>${o.label}</option>`).join('')}
-                </select>
-              `;
-            }
-
-            // 手账胶囊式内联数字输入框
-            rightControlHtml = `
-              <div
-                data-pill-wrap="${escapeHtml(it.key)}"
-                class="inline-flex items-center rounded-xl px-2 py-1 border transition-all shrink-0 ${
-                  isAnchor
-                    ? 'bg-terracotta-light border-terracotta/50 ring-2 ring-terracotta/15'
-                    : 'bg-journal/90 border-transparent hover:border-terracotta/40 focus-within:bg-white focus-within:border-terracotta focus-within:ring-2 focus-within:ring-terracotta/20'
-                } ${isChecked ? 'opacity-50' : ''}"
-              >
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  value="${displayVal}"
-                  data-scale-key="${escapeHtml(it.key)}"
-                  data-base-total="${it.baseTotal}"
-                  data-base-text="${escapeHtml(it.baseText)}"
-                  data-item-name="${escapeHtml(it.name)}"
-                  data-unit-group="${escapeHtml(it.primaryGroup || '')}"
-                  class="scale-amount-input w-12 sm:w-14 bg-transparent text-right text-sm font-bold focus:outline-none pr-1 ${isAnchor ? 'text-terracotta-dark' : 'text-cocoa'}"
-                  title="直接输入数值，自动按比例换算全菜"
-                />
-                ${unitHtml}
-              </div>
-            `;
-          } else {
-            rightControlHtml = `
-              <span class="px-2.5 py-1 rounded-xl bg-journal text-xs font-medium text-cocoa-muted shrink-0 ${isChecked ? 'opacity-50' : ''}">
-                ${escapeHtml(it.totalText)}
-              </span>
-            `;
-          }
-
-          return `
-            <li
-              data-summary-li="${escapeHtml(it.key)}"
-              class="rounded-xl bg-white border transition p-2.5 sm:p-3 ${
-                isHighlighted
-                  ? 'border-terracotta ring-2 ring-terracotta/20'
-                  : (isAnchor ? 'border-terracotta/40' : 'border-borderWarm/80 hover:border-borderWarm')
-              }"
-            >
-              <div class="flex items-start gap-2.5">
-                <button
-                  type="button"
-                  data-check-key="${escapeHtml(it.key)}"
-                  class="check-toggle-btn mt-0.5 w-4.5 h-4.5 w-[18px] h-[18px] rounded-md border flex items-center justify-center text-[11px] shrink-0 transition ${
-                    isChecked
-                      ? 'bg-sage border-sage text-white'
-                      : 'border-cocoa-subtle/50 bg-white hover:border-sage'
-                  }"
-                  title="标记备菜完成"
-                >
-                  ${isChecked ? '✓' : ''}
-                </button>
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center justify-between gap-2">
-                    <div
-                      data-highlight-key="${escapeHtml(it.key)}"
-                      class="highlight-trigger flex items-center gap-1.5 min-w-0 cursor-pointer group/name"
-                      title="点击高亮下方对应步骤"
-                    >
-                      <span class="text-sm font-semibold truncate group-hover/name:text-terracotta transition ${isChecked ? 'line-through text-cocoa-subtle' : 'text-cocoa'}">
-                        ${escapeHtml(it.name)}
-                      </span>
-                      <span data-anchor-badge="${escapeHtml(it.key)}" class="${isAnchor ? '' : 'hidden'} px-1.5 py-0.5 rounded-md bg-terracotta text-white text-[10px] font-bold shrink-0">
-                        基准
-                      </span>
-                    </div>
-                    ${rightControlHtml}
-                  </div>
-                  <div data-source-text="${escapeHtml(it.key)}" class="text-[11px] text-cocoa-subtle mt-1 leading-snug">
-                    ${escapeHtml(it.sourceText)}
-                  </div>
-                </div>
-              </div>
-            </li>
-          `;
-        }).join('');
-      };
-
-      els.detailSummaryIngredients.innerHTML = renderSummaryList(summary.ingredients, '步骤中暂未记录食材');
-      els.detailSummarySeasonings.innerHTML = renderSummaryList(summary.seasonings, '步骤中暂未记录调味');
-
-      const allItems = [...summary.ingredients, ...summary.seasonings];
-      const highlightedStepIndices = new Set();
-      if (highlightedKey) {
-        const found = allItems.find(it => it.key === highlightedKey);
-        if (found) found.stepIndices.forEach(idx => highlightedStepIndices.add(idx));
-      }
-      els.clearHighlightBtn.classList.toggle('hidden', !highlightedKey);
-      els.detailSteps.innerHTML = renderStepsHTML(r, multiplier, highlightedStepIndices);
-
-      if (r.tips && r.tips.trim()) {
-        els.detailTipsSection.classList.remove('hidden');
-        els.detailTips.textContent = r.tips;
-      } else {
-        els.detailTipsSection.classList.add('hidden');
-      }
-    }
-
-    /**
-     * 精准增量更新 DOM 数值，保证输入时焦点不丢失且丝滑无闪烁
-     */
-    function applyLiveScaleUpdate(r, activeInputKey) {
-      const multiplier = scaleState.ratio;
-      const summary = computeRecipeSummary(r.steps, multiplier);
-      const allItems = [...summary.ingredients, ...summary.seasonings];
-
-      updateScaleStatusUI();
-
-      allItems.forEach(it => {
-        const isAnchor = scaleState.anchorKey === it.key && Math.abs(multiplier - 1) > 0.0001;
-
-        const sourceEl = els.detailModal.querySelector(`[data-source-text="${CSS.escape(it.key)}"]`);
-        if (sourceEl) sourceEl.textContent = it.sourceText;
-
-        const badgeEl = els.detailModal.querySelector(`[data-anchor-badge="${CSS.escape(it.key)}"]`);
-        if (badgeEl) badgeEl.classList.toggle('hidden', !isAnchor);
-
-        const pillWrap = els.detailModal.querySelector(`[data-pill-wrap="${CSS.escape(it.key)}"]`);
-        if (pillWrap) {
-          pillWrap.classList.toggle('bg-terracotta-light', isAnchor);
-          pillWrap.classList.toggle('border-terracotta/50', isAnchor);
-          pillWrap.classList.toggle('ring-2', isAnchor);
-          pillWrap.classList.toggle('ring-terracotta/15', isAnchor);
-          pillWrap.classList.toggle('bg-journal/90', !isAnchor);
-        }
-
-        if (it.isEditable && it.key !== activeInputKey) {
-          const inputEl = els.detailModal.querySelector(`input[data-scale-key="${CSS.escape(it.key)}"]`);
-          if (inputEl) {
-            const activeUnit = scaleState.selectedUnits[it.key] || it.baseUnit;
-            const factor = getUnitFactor(it.primaryGroup, activeUnit);
-            inputEl.value = formatNumber(it.scaledTotal / factor);
-            inputEl.classList.toggle('text-terracotta-dark', isAnchor);
-            inputEl.classList.toggle('text-cocoa', !isAnchor);
-          }
-        }
-      });
-
-      const highlightedStepIndices = new Set();
-      if (highlightedKey) {
-        const found = allItems.find(it => it.key === highlightedKey);
-        if (found) found.stepIndices.forEach(idx => highlightedStepIndices.add(idx));
-      }
-      els.detailSteps.innerHTML = renderStepsHTML(r, multiplier, highlightedStepIndices);
-    }
-
     // ==================== 新建 / 编辑表单逻辑 ====================
-    function createStepItemRow(item = { name: '', type: 'ingredient', amount: '', unit: 'g' }) {
-      const row = document.createElement('div');
-      row.className = 'step-item-row flex flex-wrap sm:flex-nowrap items-center gap-2 bg-white p-2 rounded-xl border border-borderWarm';
-      row.innerHTML = `
-        <select class="item-type px-2 py-1 rounded-lg bg-journal text-xs font-medium text-cocoa border border-borderWarm/80 focus:outline-none">
-          <option value="ingredient" ${item.type !== 'seasoning' ? 'selected' : ''}>🥬 食材</option>
-          <option value="seasoning" ${item.type === 'seasoning' ? 'selected' : ''}>🧂 调味</option>
-        </select>
-        <input type="text" class="item-name flex-1 min-w-[90px] px-2.5 py-1 rounded-lg bg-journal/50 border border-borderWarm/80 text-xs text-cocoa focus:outline-none focus:bg-white focus:border-terracotta" placeholder="名称(如:生抽)" value="${escapeHtml(item.name || '')}" />
-        <input type="number" step="any" min="0" class="item-amount w-16 px-2 py-1 rounded-lg bg-journal/50 border border-borderWarm/80 text-xs text-right text-cocoa focus:outline-none focus:bg-white focus:border-terracotta" placeholder="数值" value="${item.amount !== '' && item.amount !== undefined ? item.amount : ''}" />
-        <input type="text" class="item-unit w-14 px-2 py-1 rounded-lg bg-journal/50 border border-borderWarm/80 text-xs text-center text-cocoa focus:outline-none focus:bg-white focus:border-terracotta" placeholder="单位" value="${escapeHtml(item.unit || 'g')}" />
-        <button type="button" class="remove-item-btn text-cocoa-subtle hover:text-red-500 px-1.5 text-xs transition" title="移除">✕</button>
-      `;
-      row.querySelector('.remove-item-btn').addEventListener('click', () => {
-        row.remove();
-        updateFormPreview();
-      });
-      row.querySelectorAll('input, select').forEach(el => {
-        el.addEventListener('input', updateFormPreview);
-        el.addEventListener('change', updateFormPreview);
-      });
-      return row;
-    }
-
-    function createStepCard(step = { text: '', items: [] }) {
-      const card = document.createElement('div');
-      card.className = 'step-card rounded-2xl bg-journal/55 border border-borderWarm p-4 space-y-3';
-      card.innerHTML = `
-        <div class="flex items-center justify-between gap-2">
-          <span class="step-index-label text-xs font-bold text-terracotta-dark bg-terracotta-light px-2.5 py-0.5 rounded-lg">步骤</span>
-          <div class="flex items-center gap-2">
-            <button type="button" class="extract-step-btn text-xs px-2.5 py-1 rounded-lg bg-white hover:bg-terracotta-light text-terracotta-dark border border-terracotta/25 transition">
-              ✨ 智能提取本步当量
-            </button>
-            <button type="button" class="remove-step-btn text-xs text-cocoa-subtle hover:text-red-500 px-1.5 transition" title="删除步骤">
-              删除
-            </button>
-          </div>
-        </div>
-        <textarea rows="2" class="step-text w-full px-3.5 py-2 rounded-xl bg-white border border-borderWarm text-sm text-cocoa focus:outline-none focus:border-terracotta" placeholder="例如：加入2勺生抽、500g猪肋排和少许葱花翻炒...">${escapeHtml(step.text || '')}</textarea>
-        <div class="step-items-list space-y-2"></div>
-        <button type="button" class="add-item-btn text-xs font-medium text-sage-dark hover:text-sage inline-flex items-center gap-1">
-          + 手动添加食材/调味
-        </button>
-      `;
-
-      const itemsList = card.querySelector('.step-items-list');
-      (step.items || []).forEach(it => itemsList.appendChild(createStepItemRow(it)));
-
-      card.querySelector('.add-item-btn').addEventListener('click', () => {
-        itemsList.appendChild(createStepItemRow());
-        updateFormPreview();
-      });
-
-      card.querySelector('.extract-step-btn').addEventListener('click', () => {
-        const text = card.querySelector('.step-text').value;
-        const extracted = extractItemsFromText(text);
-        if (!extracted.length) {
-          showToast('未识别到明显的食材或调味当量，可尝试写如“2勺生抽”');
-          return;
-        }
-        itemsList.innerHTML = '';
-        extracted.forEach(it => itemsList.appendChild(createStepItemRow(it)));
-        updateFormPreview();
-        showToast(`已从本步提取 ${extracted.length} 项当量`);
-      });
-
-      card.querySelector('.remove-step-btn').addEventListener('click', () => {
-        if (els.stepsContainer.children.length <= 1) {
-          showToast('至少保留一个制作步骤');
-          return;
-        }
-        card.remove();
-        refreshStepNumbers();
-        updateFormPreview();
-      });
-
-      return card;
-    }
-
-    function refreshStepNumbers() {
-      Array.from(els.stepsContainer.children).forEach((card, idx) => {
-        const lbl = card.querySelector('.step-index-label');
-        if (lbl) lbl.textContent = `步骤 ${idx + 1}`;
-      });
-    }
-
-    function collectStepsFromForm() {
-      const steps = [];
-      els.stepsContainer.querySelectorAll('.step-card').forEach(card => {
-        const text = card.querySelector('.step-text').value.trim();
-        const items = [];
-        card.querySelectorAll('.step-item-row').forEach(row => {
-          const name = row.querySelector('.item-name').value.trim();
-          const type = row.querySelector('.item-type').value;
-          const rawAmt = row.querySelector('.item-amount').value.trim();
-          const amount = rawAmt === '' ? '' : parseFloat(rawAmt);
-          const unit = row.querySelector('.item-unit').value.trim() || '适量';
-          if (name && (NON_NUMERIC_UNITS.includes(unit) || (!isNaN(amount) && amount > 0))) {
-            items.push({ name, type, amount: NON_NUMERIC_UNITS.includes(unit) ? '' : amount, unit });
-          }
-        });
-        if (text || items.length > 0) {
-          steps.push({ text, items });
-        }
-      });
-      return steps;
-    }
-
-    function updateFormPreview() {
-      const steps = collectStepsFromForm();
-      const summary = computeRecipeSummary(steps, 1);
-
-      els.formPreviewIng.innerHTML = summary.ingredients.length
-        ? summary.ingredients.map(it => `<span class="px-2 py-0.5 rounded-lg bg-sage-light text-sage-dark font-medium">${escapeHtml(it.name)} ${escapeHtml(it.totalText)}</span>`).join('')
-        : '<span class="text-cocoa-subtle">暂无</span>';
-
-      els.formPreviewSeason.innerHTML = summary.seasonings.length
-        ? summary.seasonings.map(it => `<span class="px-2 py-0.5 rounded-lg bg-amberWarm-light text-amberWarm-dark font-medium">${escapeHtml(it.name)} ${escapeHtml(it.totalText)}</span>`).join('')
-        : '<span class="text-cocoa-subtle">暂无</span>';
-    }
-
     function openFormModal(recipe = null) {
       els.recipeForm.reset();
       els.stepsContainer.innerHTML = '';
@@ -1534,41 +1364,132 @@
         els.recipeIdInput.value = recipe.id;
         els.titleInput.value = recipe.title || '';
         els.emojiInput.value = recipe.emoji || '🍳';
-        els.categoryInput.value = CATEGORIES.includes(recipe.category) && recipe.category !== '全部' ? recipe.category : '家常快手';
+        els.categoryInput.value = recipe.category || '家常快手';
         els.timeInput.value = recipe.time || '';
-        els.descInput.value = recipe.description || '';
+        els.descInput.value = recipe.desc || '';
         els.tipsInput.value = recipe.tips || '';
-        const steps = recipe.steps && recipe.steps.length ? recipe.steps : [{ text: '', items: [] }];
-        steps.forEach(s => els.stepsContainer.appendChild(createStepCard(s)));
+        (recipe.steps || []).forEach(st => addStepEditorCard(st));
       } else {
         els.formModalTitle.textContent = '记录新菜谱';
         els.recipeIdInput.value = '';
         els.emojiInput.value = '🍳';
-        els.stepsContainer.appendChild(createStepCard({ text: '', items: [] }));
-        els.stepsContainer.appendChild(createStepCard({ text: '', items: [] }));
+        addStepEditorCard({ text: '', items: [] });
       }
 
-      refreshStepNumbers();
-      updateFormPreview();
+      updateFormSummaryPreview();
       els.formModal.classList.remove('hidden');
-      document.body.style.overflow = 'hidden';
+      document.body.classList.add('overflow-hidden');
     }
 
     function closeFormModal() {
       els.formModal.classList.add('hidden');
       if (els.detailModal.classList.contains('hidden')) {
-        document.body.style.overflow = '';
+        document.body.classList.remove('overflow-hidden');
       }
+    }
+
+    function addStepEditorCard(stepData = { text: '', items: [] }) {
+      const card = document.createElement('div');
+      card.className = 'step-editor-card rounded-2xl bg-journal/45 border border-borderWarm p-3.5 space-y-3';
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="step-num-label text-xs font-bold text-terracotta-dark">步骤</span>
+          <div class="flex items-center gap-2">
+            <button type="button" class="extract-step-btn px-2.5 py-1 rounded-lg bg-white hover:bg-terracotta-light border border-borderWarm text-[11px] font-medium text-terracotta-dark transition">
+              ✨ 智能提取本步当量
+            </button>
+            <button type="button" class="remove-step-btn text-xs text-cocoa-subtle hover:text-red-500 px-1.5 py-0.5 transition" title="删除此步骤">✕</button>
+          </div>
+        </div>
+        <textarea rows="2" placeholder="输入本步做法，例如：加入2勺生抽和15g冰糖翻炒..." class="step-text-input w-full px-3 py-2 rounded-xl bg-white border border-borderWarm text-sm text-cocoa focus:outline-none focus:border-terracotta">${escapeHtml(stepData.text || '')}</textarea>
+        <div class="step-items-list space-y-2"></div>
+        <button type="button" class="add-item-row-btn text-xs font-medium text-sage-dark hover:text-terracotta-dark transition">
+          + 手动添加食材/调味当量
+        </button>
+      `;
+
+      els.stepsContainer.appendChild(card);
+      const listEl = card.querySelector('.step-items-list');
+      (stepData.items || []).forEach(it => addStepItemRow(listEl, it));
+      refreshStepNumbers();
+    }
+
+    function addStepItemRow(listEl, item = { type: 'ingredient', name: '', amount: '', unit: 'g' }) {
+      const row = document.createElement('div');
+      row.className = 'step-item-row flex flex-wrap sm:flex-nowrap items-center gap-2 bg-white p-2 rounded-xl border border-borderWarm/80';
+      row.innerHTML = `
+        <select class="item-type-input px-2 py-1 rounded-lg bg-journal text-xs text-cocoa border border-borderWarm focus:outline-none">
+          <option value="ingredient" ${item.type !== 'seasoning' ? 'selected' : ''}>🥬 食材</option>
+          <option value="seasoning" ${item.type === 'seasoning' ? 'selected' : ''}>🧂 调味</option>
+        </select>
+        <input type="text" placeholder="名称" value="${escapeHtml(item.name || '')}" class="item-name-input flex-1 min-w-[90px] px-2.5 py-1 rounded-lg bg-journal/40 border border-borderWarm text-xs text-cocoa focus:outline-none focus:bg-white focus:border-terracotta" />
+        <input type="number" step="any" placeholder="数量" value="${item.amount !== undefined && item.amount !== null ? escapeHtml(String(item.amount)) : ''}" class="item-amount-input w-18 sm:w-20 px-2.5 py-1 rounded-lg bg-journal/40 border border-borderWarm text-xs text-cocoa text-right focus:outline-none focus:bg-white focus:border-terracotta" />
+        <input type="text" placeholder="单位(g/勺/适量)" value="${escapeHtml(item.unit || '')}" class="item-unit-input w-20 px-2.5 py-1 rounded-lg bg-journal/40 border border-borderWarm text-xs text-cocoa focus:outline-none focus:bg-white focus:border-terracotta" />
+        <button type="button" class="remove-item-row-btn text-cocoa-subtle hover:text-red-500 text-xs px-1">✕</button>
+      `;
+      listEl.appendChild(row);
+    }
+
+    function refreshStepNumbers() {
+      const cards = els.stepsContainer.querySelectorAll('.step-editor-card');
+      cards.forEach((card, idx) => {
+        card.querySelector('.step-num-label').textContent = `步骤 ${idx + 1}`;
+      });
+    }
+
+    function collectStepsFromForm() {
+      const cards = els.stepsContainer.querySelectorAll('.step-editor-card');
+      const steps = [];
+      cards.forEach(card => {
+        const text = card.querySelector('.step-text-input').value.trim();
+        const items = [];
+        card.querySelectorAll('.step-item-row').forEach(row => {
+          const name = row.querySelector('.item-name-input').value.trim();
+          if (!name) return;
+          const type = row.querySelector('.item-type-input').value;
+          const rawAmt = row.querySelector('.item-amount-input').value.trim();
+          const unit = row.querySelector('.item-unit-input').value.trim() || (rawAmt ? 'g' : '适量');
+          items.push({
+            type,
+            name,
+            amount: rawAmt === '' ? '' : parseFloat(rawAmt),
+            unit
+          });
+        });
+        if (text || items.length > 0) {
+          steps.push({ text, items });
+        }
+      });
+      return steps;
+    }
+
+    function updateFormSummaryPreview() {
+      const tempRecipe = { steps: collectStepsFromForm() };
+      const summary = summarizeRecipe(tempRecipe);
+
+      const renderTags = (list, cls) => {
+        if (!list.length) return '<span class="text-cocoa-subtle">暂无</span>';
+        return list.map(it => {
+          const val = it.isNumeric
+            ? `${formatNumber(it.family ? convertUnit(it.baseAmount, UNIT_FAMILIES[it.family].base, it.displayUnitOriginal || UNIT_FAMILIES[it.family].base) : it.baseAmount)}${it.family ? (it.displayUnitOriginal || UNIT_FAMILIES[it.family].base) : it.unit}`
+            : (it.unit || '适量');
+          return `<span class="px-2 py-0.5 rounded-lg ${cls}">${escapeHtml(it.name)} <strong>${escapeHtml(val)}</strong></span>`;
+        }).join('');
+      };
+
+      els.formPreviewIng.innerHTML = renderTags(summary.ingredients, 'bg-sage-light text-sage-dark');
+      els.formPreviewSeason.innerHTML = renderTags(summary.seasonings, 'bg-amberWarm-light text-amberWarm-dark');
     }
 
     // ==================== 事件绑定 ====================
     function bindEvents() {
-      // 搜索
+      // 搜索框
       els.searchInput.addEventListener('input', (e) => {
         searchQuery = e.target.value;
         els.clearSearchBtn.classList.toggle('hidden', !searchQuery);
         renderRecipeGrid();
       });
+
       els.clearSearchBtn.addEventListener('click', () => {
         searchQuery = '';
         els.searchInput.value = '';
@@ -1578,7 +1499,7 @@
 
       // 分类筛选
       els.categoryTabs.addEventListener('click', (e) => {
-        const btn = e.target.closest('.cat-tab-btn');
+        const btn = e.target.closest('.cat-tab');
         if (!btn) return;
         currentCategory = btn.dataset.cat;
         renderCategoryTabs();
@@ -1587,57 +1508,41 @@
 
       // 只看收藏
       els.favFilterBtn.addEventListener('click', () => {
-        favOnly = !favOnly;
-        els.favFilterIcon.textContent = favOnly ? '★' : '☆';
-        els.favFilterBtn.classList.toggle('bg-terracotta-light', favOnly);
-        els.favFilterBtn.classList.toggle('border-terracotta/40', favOnly);
-        els.favFilterBtn.classList.toggle('text-terracotta-dark', favOnly);
+        onlyFavorites = !onlyFavorites;
+        els.favFilterIcon.textContent = onlyFavorites ? '♥' : '☆';
+        els.favFilterBtn.classList.toggle('bg-terracotta-light', onlyFavorites);
+        els.favFilterBtn.classList.toggle('border-terracotta', onlyFavorites);
+        els.favFilterBtn.classList.toggle('text-terracotta-dark', onlyFavorites);
         renderRecipeGrid();
       });
 
-      // 列表卡片点击（打开详情 / 收藏）
+      // 菜谱卡片点击 / 卡片收藏
       els.recipeGrid.addEventListener('click', (e) => {
         const favBtn = e.target.closest('.card-fav-btn');
         if (favBtn) {
           e.stopPropagation();
-          const id = favBtn.dataset.favId;
-          const r = recipes.find(item => item.id === id);
+          const r = recipes.find(item => item.id === favBtn.dataset.favId);
           if (!r) return;
           r.favorite = !r.favorite;
-          saveRecipeToCloud(r);
+          saveRecipesToStorage();
           renderRecipeGrid();
           showToast(r.favorite ? '已加入收藏 ♥' : '已取消收藏');
           return;
         }
         const card = e.target.closest('.recipe-card');
         if (card) {
-          openDetailModal(card.dataset.recipeId);
+          openDetailModal(card.dataset.id);
         }
       });
 
       // 新建按钮
-      els.openCreateBtn.addEventListener('click', () => openFormModal(null));
-      els.emptyCreateBtn.addEventListener('click', () => openFormModal(null));
+      els.openCreateBtn.addEventListener('click', () => openFormModal());
+      els.emptyCreateBtn.addEventListener('click', () => openFormModal());
 
-      // 详情弹窗关闭
+      // 关闭详情弹窗
       els.closeDetailBtn.addEventListener('click', closeDetailModal);
       els.detailModal.addEventListener('click', (e) => {
         if (e.target === els.detailModal) closeDetailModal();
-      });
-
-      // 详情弹窗内点击空白处取消步骤高亮
-      els.detailScrollArea.addEventListener('click', (e) => {
-        if (!highlightedKey) return;
-        if (e.target.closest('.highlight-trigger') || e.target.closest('#clearHighlightBtn')) return;
-        highlightedKey = null;
-        const r = recipes.find(item => item.id === activeRecipeId);
-        if (r) renderDetailModal(r);
-      });
-
-      els.clearHighlightBtn.addEventListener('click', () => {
-        highlightedKey = null;
-        const r = recipes.find(item => item.id === activeRecipeId);
-        if (r) renderDetailModal(r);
       });
 
       // 详情弹窗：收藏 / 编辑 / 删除
@@ -1645,7 +1550,7 @@
         const r = recipes.find(item => item.id === activeRecipeId);
         if (!r) return;
         r.favorite = !r.favorite;
-        saveRecipeToCloud(r);
+        saveRecipesToStorage();
         renderDetailModal(r);
         renderRecipeGrid();
         showToast(r.favorite ? '已加入收藏 ♥' : '已取消收藏');
@@ -1653,15 +1558,23 @@
 
       els.detailEditBtn.addEventListener('click', () => {
         const r = recipes.find(item => item.id === activeRecipeId);
-        if (r) openFormModal(r);
+        if (!r) return;
+        openFormModal(r);
       });
 
       els.detailDeleteBtn.addEventListener('click', () => {
         const r = recipes.find(item => item.id === activeRecipeId);
         if (!r) return;
         pendingDeleteId = r.id;
-        els.confirmMessage.textContent = `确定要删除《${r.title}》吗？删除后将无法恢复。`;
+        els.confirmMessage.textContent = `确定要删除「${r.title}」吗？删除后将无法恢复。`;
         els.confirmModal.classList.remove('hidden');
+      });
+
+      // 取消步骤高亮
+      els.clearHighlightBtn.addEventListener('click', () => {
+        highlightedItemKey = null;
+        const r = recipes.find(item => item.id === activeRecipeId);
+        if (r) renderDetailModal(r);
       });
 
       // 恢复原谱用量
@@ -1673,95 +1586,106 @@
         showToast('已恢复原谱用量');
       });
 
-      // 详情弹窗：直接修改数值反推全菜比例
-      const handleScaleInput = (e) => {
-        const input = e.target.closest('.scale-amount-input');
-        if (!input) return;
+      // 保存当前自动算出的新用量为永久原谱
+      els.saveScaledAsOriginalBtn.addEventListener('click', () => {
         const r = recipes.find(item => item.id === activeRecipeId);
-        if (!r) return;
+        if (!r || Math.abs(scaleState.ratio - 1) <= 0.0001) return;
 
-        const key = input.dataset.scaleKey;
-        const baseTotal = parseFloat(input.dataset.baseTotal);
-        const unitGroup = input.dataset.unitGroup;
-        const val = parseFloat(input.value);
+        const multiplier = scaleState.ratio;
+        r.steps = (r.steps || []).map(step => {
+          const updatedText = rewriteStepText(step, multiplier, false);
+          const updatedItems = (step.items || []).map(it => {
+            const rawAmt = parseFloat(it.amount);
+            const isNum = !isNaN(rawAmt) && rawAmt > 0 && !NON_NUMERIC_UNITS.includes(it.unit);
+            return {
+              ...it,
+              amount: isNum ? parseFloat(formatNumber(rawAmt * multiplier)) : it.amount
+            };
+          });
+          return { text: updatedText, items: updatedItems };
+        });
 
-        if (isNaN(val) || val <= 0 || !baseTotal) return;
+        saveRecipesToStorage();
+        resetScaleState();
+        renderDetailModal(r);
+        renderRecipeGrid();
+        showToast('已将新用量自动写入菜谱并保存为新原谱 ✨');
+      });
 
-        const unitSelect = els.detailModal.querySelector(`select[data-unit-key="${CSS.escape(key)}"]`);
-        const currentUnit = unitSelect ? unitSelect.value : (scaleState.selectedUnits[key] || '');
-        const factor = getUnitFactor(unitGroup, currentUnit);
-        const newBaseEquivalent = val * factor;
-
-        scaleState.ratio = newBaseEquivalent / baseTotal;
-        scaleState.anchorKey = key;
-        scaleState.anchorName = input.dataset.itemName;
-        scaleState.anchorDisplayText = `${formatNumber(val)}${currentUnit || input.nextElementSibling?.textContent?.trim() || ''}`;
-        scaleState.baseText = input.dataset.baseText;
-
-        applyLiveScaleUpdate(r, key);
-      };
-
-      // 详情弹窗：单位切换自动换算
-      const handleUnitChange = (e) => {
-        const select = e.target.closest('.scale-unit-select');
-        if (!select) return;
-        const r = recipes.find(item => item.id === activeRecipeId);
-        if (!r) return;
-
-        const key = select.dataset.unitKey;
-        const unitGroup = select.dataset.unitGroup;
-        const newUnit = select.value;
-        scaleState.selectedUnits[key] = newUnit;
-
-        const summary = computeRecipeSummary(r.steps, scaleState.ratio);
-        const item = [...summary.ingredients, ...summary.seasonings].find(it => it.key === key);
-        if (item) {
-          const factor = getUnitFactor(unitGroup, newUnit);
-          const inputEl = els.detailModal.querySelector(`input[data-scale-key="${CSS.escape(key)}"]`);
-          if (inputEl) {
-            const convertedVal = formatNumber(item.scaledTotal / factor);
-            inputEl.value = convertedVal;
-            if (scaleState.anchorKey === key) {
-              scaleState.anchorDisplayText = `${convertedVal}${newUnit}`;
-              updateScaleStatusUI();
-            }
-          }
-        }
-      };
-
-      // 详情弹窗：备菜勾选 & 点击名称高亮步骤
+      // 详情弹窗：备菜勾选、步骤高亮
       const handleSummaryClick = (e) => {
-        const checkBtn = e.target.closest('.check-toggle-btn');
+        const checkBtn = e.target.closest('.prep-check-btn');
         if (checkBtn) {
-          const key = checkBtn.dataset.checkKey;
           const r = recipes.find(item => item.id === activeRecipeId);
           if (!r) return;
-          const set = checkedItemsMap[r.id] || new Set();
+          const set = getCheckedSet(r.id);
+          const key = checkBtn.dataset.checkKey;
           if (set.has(key)) set.delete(key);
           else set.add(key);
-          checkedItemsMap[r.id] = set;
           renderDetailModal(r);
           return;
         }
 
-        const hlTrigger = e.target.closest('.highlight-trigger');
-        if (hlTrigger) {
-          e.stopPropagation();
-          const key = hlTrigger.dataset.highlightKey;
-          highlightedKey = highlightedKey === key ? null : key;
+        const hlBtn = e.target.closest('.highlight-item-btn');
+        if (hlBtn) {
           const r = recipes.find(item => item.id === activeRecipeId);
-          if (r) renderDetailModal(r);
+          if (!r) return;
+          const key = hlBtn.dataset.highlightKey;
+          highlightedItemKey = highlightedItemKey === key ? null : key;
+          renderDetailModal(r);
         }
       };
 
-      els.detailSummaryIngredients.addEventListener('input', handleScaleInput);
-      els.detailSummarySeasonings.addEventListener('input', handleScaleInput);
-      els.detailSummaryIngredients.addEventListener('change', handleUnitChange);
-      els.detailSummarySeasonings.addEventListener('change', handleUnitChange);
       els.detailSummaryIngredients.addEventListener('click', handleSummaryClick);
       els.detailSummarySeasonings.addEventListener('click', handleSummaryClick);
 
-      // 表单弹窗事件
+      // 详情弹窗：直接修改数值反推全菜比例
+      const handleQtyChange = (e) => {
+        const input = e.target.closest('.summary-qty-input');
+        if (!input) return;
+        const r = recipes.find(item => item.id === activeRecipeId);
+        if (!r) return;
+
+        const newVal = parseFloat(input.value);
+        if (isNaN(newVal) || newVal <= 0) return;
+
+        const key = input.dataset.scaleKey;
+        const name = input.dataset.itemName;
+        const baseAmount = parseFloat(input.dataset.baseAmount);
+        const family = input.dataset.family;
+        const currentUnit = input.dataset.unit;
+
+        if (!baseAmount || baseAmount <= 0) return;
+
+        const newBaseAmount = family
+          ? convertUnit(newVal, currentUnit, UNIT_FAMILIES[family].base)
+          : newVal;
+
+        scaleState.ratio = newBaseAmount / baseAmount;
+        scaleState.anchorKey = key;
+        scaleState.anchorName = name;
+        scaleState.anchorDisplayText = `${formatNumber(newVal)}${currentUnit}`;
+
+        renderDetailModal(r);
+      };
+
+      els.detailSummaryIngredients.addEventListener('change', handleQtyChange);
+      els.detailSummarySeasonings.addEventListener('change', handleQtyChange);
+
+      // 详情弹窗：快捷单位切换（g/kg/斤/两 或 ml/L）
+      const handleUnitSwitch = (e) => {
+        const select = e.target.closest('.summary-unit-select');
+        if (!select) return;
+        const r = recipes.find(item => item.id === activeRecipeId);
+        if (!r) return;
+        scaleState.selectedUnits[select.dataset.unitKey] = select.value;
+        renderDetailModal(r);
+      };
+
+      els.detailSummaryIngredients.addEventListener('change', handleUnitSwitch);
+      els.detailSummarySeasonings.addEventListener('change', handleUnitSwitch);
+
+      // 表单弹窗：关闭与步骤增删
       els.closeFormBtn.addEventListener('click', closeFormModal);
       els.cancelFormBtn.addEventListener('click', closeFormModal);
       els.formModal.addEventListener('click', (e) => {
@@ -1769,26 +1693,73 @@
       });
 
       els.addStepBtn.addEventListener('click', () => {
-        els.stepsContainer.appendChild(createStepCard({ text: '', items: [] }));
-        refreshStepNumbers();
+        addStepEditorCard({ text: '', items: [] });
+        updateFormSummaryPreview();
       });
 
+      // 表单弹窗：步骤内事件委托
+      els.stepsContainer.addEventListener('click', (e) => {
+        const card = e.target.closest('.step-editor-card');
+        if (!card) return;
+
+        if (e.target.closest('.remove-step-btn')) {
+          if (els.stepsContainer.querySelectorAll('.step-editor-card').length <= 1) {
+            showToast('至少保留一个制作步骤');
+            return;
+          }
+          card.remove();
+          refreshStepNumbers();
+          updateFormSummaryPreview();
+          return;
+        }
+
+        if (e.target.closest('.add-item-row-btn')) {
+          addStepItemRow(card.querySelector('.step-items-list'));
+          return;
+        }
+
+        if (e.target.closest('.remove-item-row-btn')) {
+          e.target.closest('.step-item-row').remove();
+          updateFormSummaryPreview();
+          return;
+        }
+
+        if (e.target.closest('.extract-step-btn')) {
+          const text = card.querySelector('.step-text-input').value;
+          const extracted = extractItemsFromText(text);
+          if (!extracted.length) {
+            showToast('未从本步文字中识别到明确用量');
+            return;
+          }
+          const listEl = card.querySelector('.step-items-list');
+          listEl.innerHTML = '';
+          extracted.forEach(it => addStepItemRow(listEl, it));
+          updateFormSummaryPreview();
+          showToast(`已智能提取 ${extracted.length} 项当量 ✨`);
+        }
+      });
+
+      els.stepsContainer.addEventListener('input', updateFormSummaryPreview);
+      els.stepsContainer.addEventListener('change', updateFormSummaryPreview);
+
+      // 全部步骤一键提取
       els.extractAllStepsBtn.addEventListener('click', () => {
-        let total = 0;
-        els.stepsContainer.querySelectorAll('.step-card').forEach(card => {
-          const text = card.querySelector('.step-text').value;
+        let totalCount = 0;
+        els.stepsContainer.querySelectorAll('.step-editor-card').forEach(card => {
+          const text = card.querySelector('.step-text-input').value;
           const extracted = extractItemsFromText(text);
           if (extracted.length) {
-            const list = card.querySelector('.step-items-list');
-            list.innerHTML = '';
-            extracted.forEach(it => list.appendChild(createStepItemRow(it)));
-            total += extracted.length;
+            const listEl = card.querySelector('.step-items-list');
+            listEl.innerHTML = '';
+            extracted.forEach(it => addStepItemRow(listEl, it));
+            totalCount += extracted.length;
           }
         });
-        updateFormPreview();
-        showToast(total > 0 ? `已一键提取共 ${total} 项食材与调味` : '未在步骤文本中识别到当量');
+        updateFormSummaryPreview();
+        showToast(totalCount ? `共智能提取 ${totalCount} 项当量 ✨` : '未在步骤文字中识别到用量');
       });
 
+      // 提交保存菜谱
       els.recipeForm.addEventListener('submit', (e) => {
         e.preventDefault();
         const title = els.titleInput.value.trim();
@@ -1797,39 +1768,45 @@
           return;
         }
 
-        const existingId = els.recipeIdInput.value;
-        const existing = existingId ? recipes.find(r => r.id === existingId) : null;
         const steps = collectStepsFromForm();
-
-        const recipeObj = {
-          id: existingId || `recipe-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          title,
-          emoji: els.emojiInput.value.trim() || '🍳',
-          category: els.categoryInput.value || '家常快手',
-          time: els.timeInput.value.trim() || '20分钟',
-          description: els.descInput.value.trim(),
-          tips: els.tipsInput.value.trim(),
-          favorite: existing ? !!existing.favorite : false,
-          steps: steps.length ? steps : [{ text: '按个人口味烹饪即可。', items: [] }],
-          createdAt: existing ? existing.createdAt : Date.now()
-        };
-
-        if (existing) {
-          const idx = recipes.findIndex(r => r.id === existingId);
-          recipes[idx] = recipeObj;
-        } else {
-          recipes.unshift(recipeObj);
+        if (!steps.length) {
+          showToast('请至少填写一个制作步骤');
+          return;
         }
 
-        saveRecipeToCloud(recipeObj);
+        const editId = els.recipeIdInput.value;
+        const payload = {
+          id: editId || `recipe_${Date.now()}`,
+          title,
+          emoji: els.emojiInput.value.trim() || '🍳',
+          category: els.categoryInput.value,
+          time: els.timeInput.value.trim() || '20分钟',
+          desc: els.descInput.value.trim(),
+          tips: els.tipsInput.value.trim(),
+          steps
+        };
+
+        if (editId) {
+          const idx = recipes.findIndex(r => r.id === editId);
+          if (idx !== -1) {
+            payload.favorite = recipes[idx].favorite;
+            recipes[idx] = payload;
+          }
+          showToast('菜谱已更新 ✨');
+        } else {
+          payload.favorite = false;
+          recipes.unshift(payload);
+          showToast('新菜谱已保存 ✨');
+        }
+
+        saveRecipesToStorage();
         renderRecipeGrid();
         closeFormModal();
 
-        if (activeRecipeId === recipeObj.id && !els.detailModal.classList.contains('hidden')) {
+        if (activeRecipeId === payload.id) {
           resetScaleState();
-          renderDetailModal(recipeObj);
+          renderDetailModal(payload);
         }
-        showToast(existing ? '菜谱已更新 ✨' : '新菜谱已保存 ✨');
       });
 
       // 删除确认弹窗
@@ -1837,10 +1814,11 @@
         pendingDeleteId = null;
         els.confirmModal.classList.add('hidden');
       });
+
       els.okConfirmBtn.addEventListener('click', () => {
         if (!pendingDeleteId) return;
         recipes = recipes.filter(r => r.id !== pendingDeleteId);
-        deleteRecipeFromCloud(pendingDeleteId);
+        saveRecipesToStorage();
         if (activeRecipeId === pendingDeleteId) closeDetailModal();
         pendingDeleteId = null;
         els.confirmModal.classList.add('hidden');
@@ -1850,10 +1828,10 @@
     }
 
     // ==================== 启动初始化 ====================
+    loadRecipesFromStorage();
     renderCategoryTabs();
     renderRecipeGrid();
     bindEvents();
-    initCloudSync();
   </script>
 </body>
 </html>
